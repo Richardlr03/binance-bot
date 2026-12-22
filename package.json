@@ -1,0 +1,16 @@
+{
+  "name": "binance-bot",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.32.1",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "db:up": "docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml up -d --wait db",
+    "db:down": "docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml stop db",
+    "dev": "pnpm db:up && uv run bot init-db && concurrently --kill-others --names api,web --prefix-colors blue,gray \"uv run bot api\" \"node scripts/wait-for-api.mjs && pnpm --dir frontend dev\"",
+    "check": "uv run python scripts/check.py"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

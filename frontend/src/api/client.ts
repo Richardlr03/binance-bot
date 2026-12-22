@@ -1,0 +1,54 @@
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+type Method = "GET" | "POST" | "DELETE";
+
+export async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
+  const headers = new Headers();
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+  if (method !== "GET") headers.set("X-CSRF-Token", pageToken());
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? null : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0, UNREACHABLE);
+  }
+  if (!response.ok) throw new ApiError(response.status, await explain(response));
+  return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
+}
+
+const UNREACHABLE = "Cannot reach the app's server. Check that it is running, then try again.";
+
+async function explain(response: Response): Promise<string> {
+  const answer: unknown = await response.json().catch(() => null);
+  if (hasDetail(answer)) return answer.detail;
+  // Without an explanation it did not come from the app, but from whatever sits in front of it.
+  return response.status >= 500 ? UNREACHABLE : `The server refused this (${response.status}).`;
+}
+
+function hasDetail(answer: unknown): answer is { detail: string } {
+  return (
+    typeof answer === "object" &&
+    answer !== null &&
+    "detail" in answer &&
+    typeof answer.detail === "string"
+  );
+}
+
+/** Sent back with every change, to prove that the request comes from this page. */
+function pageToken(): string {
+  const cookie = document.cookie.split("; ").find((entry) => entry.startsWith("__Host-csrf="));
+  return cookie?.slice("__Host-csrf=".length) ?? "";
+}

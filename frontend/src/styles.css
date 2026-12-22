@@ -1,0 +1,67 @@
+@import "tailwindcss";
+@import "@fontsource-variable/ibm-plex-sans/wdth.css";
+
+/* Colour carries meaning here: green is a gain, red is a loss, amber needs attention.
+   Everything else is graphite, with one paper-coloured accent for what is selected or drawn. */
+@theme {
+  --color-*: initial;
+  --color-ground: #191816;
+  --color-pane: #211f1d;
+  --color-raised: #2e2b27;
+  --color-rule: #3a3732;
+  --color-ink: #f0ece2;
+  --color-muted: #aba599;
+  --color-accent: #f0dfb4;
+  /* Different in lightness too, so they stay apart for people who confuse red and green. */
+  --color-gain: #63d3ad;
+  --color-loss: #f0736b;
+  --color-attention: #eda944;
+
+  /* Every digit, plus and minus in this typeface has the same width, so columns line up. */
+  --font-sans: "IBM Plex Sans Variable", system-ui, sans-serif;
+
+  --text-*: initial;
+  --text-small: 0.8125rem;
+  --text-small--line-height: 1.4;
+  --text-body: 0.9375rem;
+  --text-body--line-height: 1.45;
+  --text-title: 1.0625rem;
+  --text-title--line-height: 1.4;
+  --text-headline: clamp(2.25rem, 1.6rem + 2.6vw, 3.25rem);
+  --text-headline--line-height: 1.1;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-ground);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    /* biome-ignore lint/complexity/noImportantStyles: this has to win over every other style. */
+    animation-duration: 0s !important;
+    /* biome-ignore lint/complexity/noImportantStyles: the same. */
+    transition-duration: 0s !important;
+  }
+}

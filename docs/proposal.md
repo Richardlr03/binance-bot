@@ -1,0 +1,581 @@
+# Binance portfolio and trading platform: proposal
+
+**Status: waiting for your approval.** No application code has been written yet. 22 December 2026.
+
+1. [Summary](#1-summary)
+2. [What your four answers mean](#2-what-your-four-answers-mean)
+3. [Assumptions to confirm](#3-assumptions-to-confirm)
+4. [Architecture](#4-architecture)
+5. [Technology stack](#5-technology-stack)
+6. [How the bot trades](#6-how-the-bot-trades)
+7. [How profit is calculated](#7-how-profit-is-calculated)
+8. [What history Binance can provide](#8-what-history-binance-can-provide)
+9. [Security and isolation](#9-security-and-isolation)
+10. [Database schema](#10-database-schema)
+11. [Implementation plan](#11-implementation-plan)
+12. [Later decisions and known limits](#12-later-decisions-and-known-limits)
+13. [Sources](#13-sources)
+
+## 1. Summary
+
+A Python backend runs as three separate programs: a web API for the dashboard, a sync worker that collects your Binance history, and a trading engine that runs your strategies. They share one PostgreSQL database, and a React dashboard sits on top. The bot keeps running whether or not the dashboard is open.
+
+The same code runs on your computer (paper trading) and on a server (live trading), with one difference: the module that can place a real order is only installed on the server.
+
+The work follows your six phases. I stop at the end of each one so you can check the result.
+
+If you only have time for part of this document, read sections 2, 3 and 6. Those are the choices that are hardest to change later.
+
+## 2. What your four answers mean
+
+### The bot trades your whole account
+
+You chose to let the bot sell coins you already hold. In practice:
+
+- **A SELL can sell coins you bought by hand.** Every SELL signal must say what to sell: specific buys the strategy made, or a fraction of everything it may sell. Specific buys never include coins you bought by hand, but a fraction can. There is no default, so a strategy cannot sell everything by omission.
+- **You can protect an amount per coin**, for example "never go below 0.5 BTC". This starts at zero, so nothing is protected until you set it.
+- **Limits count everything you hold on the enabled pairs.** If your existing coins already exceed a limit, the bot will not buy more until you are under it. It can still sell.
+- **The daily loss limit counts your existing coins too.** A general market drop can reach the limit and stop new buys for the day, even if the bot has not traded.
+- **Enabling a pair shows how much of that coin the strategy may sell** and asks you to confirm.
+- **When two strategies trade the same coin**, each one sells its own buys first, then coins that no strategy bought. It never sells coins that another strategy bought.
+- **Only your Spot wallet is used.** Coins in Earn or Funding are never moved or sold.
+
+### Strategies are Python files
+
+You write the buy and sell logic in a `strategies/` folder. In the dashboard you create a strategy from one of those files, then set its name, pairs, parameters and schedule, plus a budget if you want one. One file can be used several times with different settings. Changing the logic itself means redeploying.
+
+The app ships with no trading strategies, and no AI model takes part in any trading decision.
+
+### Your computer reads real history with a read-only key
+
+Portfolio and analytics show your real account from Phase 2 onwards, so your history is stored in the database on this computer. Bot trades there are always simulated.
+
+### The code lives in `C:\dev\binance-bot`
+
+It is outside OneDrive, so secrets and database files are not uploaded to the university account.
+
+## 3. Assumptions to confirm
+
+Tell me if any of these is wrong. Otherwise I will build on them.
+
+| # | I am assuming | If that is wrong |
+|---|---|---|
+| 1 | Your account is on Binance.com | Binance.US has a separate API, which would change Phase 2 |
+| 2 | In your account's P&L, coins sold are matched to your oldest purchase first (FIFO) | Average cost is possible, but realised P&L would show different figures |
+| 3 | Coins sent in from outside Binance cost their market price on arrival, because Binance does not know what you paid | You will be able to correct the cost of any deposit by hand |
+| 4 | A trading day starts at 00:00 UTC, which is 10:00 in Sydney (11:00 during daylight saving) | Daily P&L and the daily loss limit can use another time |
+| 5 | Portfolio value covers Spot, Funding and Simple Earn | Results from Margin, Futures or other products are not included. Transfers to them are shown as leaving the portfolio |
+| 6 | The bot may trade any Spot pair, with all limits measured in USDT | Restricting it to USDT pairs would make Phase 4 simpler |
+
+## 4. Architecture
+
+```
+  Your browser
+       |  HTTPS
+       v
+  +------------+      +------------+      +--------------------+
+  | Web server | ---> |    API     | ---> |     PostgreSQL     |
+  +------------+      +------------+      +--------------------+
+                                             ^              ^
+                                             |              |
+                                    +-------------+  +----------------+
+                                    | Sync worker |  | Trading engine | --> Strategy process
+                                    +-------------+  +----------------+
+                                             |          |            |
+                                   read-only |          |            |
+                                             v          v            v
+                                         Binance   Paper broker   Live broker --> Binance
+                                                   (local)        (production)
+```
+
+| Program | Job | Contacts Binance | Can place real orders |
+|---|---|---|---|
+| Web server | Serves the dashboard over HTTPS | No | No |
+| API | Login, dashboard data and settings. Passes commands such as "start" to the engine through the database | No | No |
+| Sync worker | Collects history, balances and prices. Calculates P&L | Read-only | No |
+| Trading engine | Runs strategies on schedule, checks risk, sends and tracks orders | Yes | Production build only |
+| Strategy process | Runs your strategy code with a time limit, so a slow or crashing strategy cannot stall the engine | No | No |
+| PostgreSQL | Stores everything, and carries jobs and commands between programs | No | No |
+
+Three points matter most:
+
+- **The dashboard never talks to the engine directly.** It writes a command to the database and the engine picks it up. Closing the browser or restarting the API does not affect trading.
+- **Only one engine can run.** It holds a database lock, and a second copy exits on start.
+- **The API can store your Binance key but not read it back.** Only the sync worker and the engine hold the decryption key.
+
+```
+C:\dev\binance-bot
+|-- backend/app/
+|   |-- core/         settings, database, decimal money type, clock, logging
+|   |-- binance/      request signing, rate limits, read-only client, price feeds
+|   |-- portfolio/    history sync, ledger, P&L, analytics
+|   |-- strategies/   strategy interface, loader, strategy process
+|   |-- risk/         position sizing and limits
+|   |-- execution/    order tracking, reconciliation, paper broker
+|   |-- engine/       schedule, main loop, emergency stop
+|   `-- api/          login and dashboard endpoints
+|-- live_broker/      the only code that can place a real order (separate package)
+|-- strategies/       your strategy files
+|-- frontend/         React dashboard
+|-- deploy/           local and production setups, kept separate
+|-- docs/             this proposal, decision records, setup guides
+`-- tests/
+```
+
+## 5. Technology stack
+
+| Part | Choice | Why |
+|---|---|---|
+| Backend | Python 3.13 | Your strategies are in Python, and it has exact decimal arithmetic built in |
+| Web API | FastAPI, Pydantic | Checks every request, and can turn a strategy's parameters into a settings form |
+| Database | PostgreSQL 18 | Exact decimal columns, plus the uniqueness rules and locks that prevent duplicate orders |
+| Database access | SQLAlchemy 2.1, Alembic, psycopg 3 | Mature, with versioned schema changes |
+| Background work | Our own worker loops, with jobs stored in PostgreSQL | No Redis or Celery, so there is one less service to fail. An order and the reason for it are saved together |
+| Binance access | Our own small client on httpx and websockets | See below |
+| Frontend | React 19, TypeScript, Vite, TanStack Query, Table and Router, Tailwind CSS | A private dashboard does not need server rendering, so this is simpler than Next.js |
+| Charts | Apache ECharts | One library covers value curves, allocation, heatmaps and candles |
+| Money in the browser | Text values with decimal.js | Ordinary JavaScript numbers lose precision |
+| Login | Argon2id passwords, authenticator codes, sessions stored on the server | Sessions can be revoked at once |
+| Key encryption | libsodium sealed boxes (PyNaCl) | Lets the API encrypt a key without being able to decrypt it |
+| Tests | pytest, Hypothesis, Playwright, a fake Binance server | Hypothesis generates thousands of unusual cases for sizing and P&L |
+| Running it | uv, pnpm, Docker Compose, Caddy | The first three are already on your computer. Caddy only runs on the server |
+
+**Why not ccxt or python-binance?** They would be quicker to start with, but how an order is retried would be their decision, and that is the part that must be exact. Binance also changed how requests are signed (15 January 2026) and how fill notifications work (20 February 2026), so a library has to be current on both. Our client stays small because it only covers the calls this app needs. Binance's official SDK serves as the reference.
+
+**Why not TypeScript for everything?** One language is attractive, but Python is the better fit for writing strategies.
+
+On your computer, only PostgreSQL runs in Docker. It will use port 5433, because another PostgreSQL is already using 5432.
+
+## 6. How the bot trades
+
+### The strategy interface
+
+```python
+class MyStrategy(Strategy):  # strategies/my_strategy.py
+    class Params(StrategyParams):
+        lookback: int  # becomes a field in the settings form
+
+    def data_needed(self, params) -> DataNeeded:
+        return DataNeeded(candles="1h", count=params.lookback)
+
+    def evaluate(self, ctx: StrategyContext) -> Signal:
+        # ctx.candles          closed candles only, oldest first
+        # ctx.price            best bid, best ask, last price, and their age
+        # ctx.open_buys        its own buys still open: id, price, amount left, time
+        # ctx.holding          coins it may sell: bought by it / already held
+        # ctx.cash_available   what it may still spend, in the pair's quote coin
+        # ctx.params           your settings
+        # ctx.memory           values it saved on its last run
+        return Signal.hold(reason="shown in the log")
+
+        # or: Signal.buy(reason=..., stop_loss=..., take_profit=...)
+        # or: Signal.sell(reason=..., buys=[...])      closes those buys
+        # or: Signal.sell(reason=..., fraction=...)    sells part of all it may sell
+```
+
+A strategy receives a snapshot and returns a signal. It cannot place orders, choose the order size or change limits. Adding a strategy means adding a file; the engine does not change.
+
+**Each buy is tracked on its own.** A strategy can hold several buys of the same coin at once, each with its own stop-loss, take-profit and result. It can close one without touching the others.
+
+### One decision, step by step
+
+1. The schedule fires for one strategy and one pair.
+2. The engine loads the latest candles, prices and exchange rules. Old data ends the run.
+3. The strategy returns BUY, SELL or HOLD, with a reason.
+4. Balances and open orders are refreshed.
+5. The position size is calculated and every risk limit is checked. Each check is saved with its limit and the actual value.
+6. The order is checked against the pair's rules: step size, price tick, minimum value and open-order caps.
+7. The order is saved, then sent once.
+8. Fills and fees are read back, records are updated, and stop-loss and take-profit orders are placed.
+9. The whole trail is written to the audit log.
+
+Sizing and sending happen one order at a time, so two strategies can never spend the same balance.
+
+### Position size
+
+*Equity* below means your free and locked USDT plus the value of your coins on enabled pairs. For a BUY, the engine calculates these amounts and uses the smallest:
+
+| Limit | Formula | Example |
+|---|---|---|
+| Allocation | free balance × allocation per trade | 6,000 × 20% = 1,200 |
+| Cash reserve | free balance − minimum reserve | 6,000 − 1,000 = 5,000 |
+| Per coin | equity × maximum per coin − value already held − its buy orders still open | 10,000 × 25% − 500 = 2,000 |
+| Exposure | equity × maximum exposure − value of all coins − all buy orders still open | 10,000 × 60% − 4,000 = 2,000 |
+| Strategy budget, when set | budget − cost of the strategy's open buys − its buy orders still open | 2,000 − 500 = 1,500 |
+| Risk, when there is a stop-loss | equity × risk per trade ÷ loss per coin × cost per coin | 100 ÷ 5.585 × 100.30 = 1,796 |
+
+- **Cost per coin** is the asking price plus maximum slippage and the fee.
+- **Loss per coin** is that cost minus what the stop-loss would return after slippage and the fee.
+
+In the example the asking price is 100, slippage 0.2%, the fee 0.1% and the stop-loss 95. The smallest amount is 1,200, which gives 11.96 coins. They cost at most 1,199.59 and lose about 66.80 if the stop-loss is hit. These numbers only illustrate the formula. They are not suggestions.
+
+The quantity is always rounded down, then every limit is checked again on the final figure. If the result is below the pair's minimum order value, the order is rejected and logged. It is never rounded up.
+
+For a SELL, the quantity depends on what the signal asks for:
+
+- **Specific buys:** whatever is left of them.
+- **A fraction:** that fraction × (the strategy's open buys + free coins that no strategy bought − protected amount). Its own buys are sold first, starting with the oldest.
+
+The quantity is rounded down, and a SELL never goes below the protected amount. The stop-loss and take-profit of a buy being sold are cancelled first, then put back for any part that does not sell. Other buys keep theirs. If a sale leaves an amount too small for Binance to sell, that buy is closed and the remainder joins the coins no strategy bought. The buying limits do not apply to a SELL.
+
+### Risk settings
+
+| Setting | Effect |
+|---|---|
+| Allocation per trade | Share of the free balance one trade may use |
+| Maximum per coin | Share of equity in one coin, including what you already hold |
+| Maximum exposure | Share of equity in all coins together |
+| Minimum cash reserve | USDT that is never spent |
+| Maximum open positions | Number of coins held at once. Several buys of one coin count as one. A coin counts when it is worth more than the pair's minimum order value |
+| Maximum daily loss | Stops new buys until the next trading day. Measured on equity, adjusted for deposits, withdrawals and transfers |
+| Risk per trade | Share of equity a trade may lose at its stop-loss |
+| Maximum slippage | Worst price accepted, compared with the current bid or ask |
+| Default stop-loss and take-profit (optional) | Used when a signal does not set its own |
+| Protected amount per coin (optional) | Never sold |
+
+The required settings have no built-in values, and the bot will not start until you set them. A strategy can have tighter limits than the global ones, never looser.
+
+**Budget per strategy (optional).** A budget caps what a strategy's open buys may cost in total, in USDT. When a buy is sold, its cost is freed for new buys. Past profits and losses do not change the cap. It does not set money aside, so budgets can add up to more than your balance.
+
+### Preventing duplicate orders
+
+Binance treats an order ID as unique only among *open* orders. Once an order has filled, the same ID is accepted again, so sending a buy twice would buy twice. The guarantee has to come from this app:
+
+1. The database allows one decision per strategy, pair and scheduled time.
+2. An order is saved with its ID before it is sent.
+3. It is sent once and never resent automatically.
+4. If there is no clear answer, the order is marked *unknown*, not failed. That coin is blocked while the engine asks Binance about the ID. Every request we send expires after five seconds, so an order Binance still does not know well after that was never placed.
+5. Filled amounts and fees come from Binance's trade records, not from what was requested.
+
+### Entries, stop-loss and take-profit
+
+- Orders are limit orders that fill immediately, at your slippage limit or better. Binance cancels any part that cannot fill.
+- Stop-loss and take-profit orders belong to one buy. They are placed on Binance itself as soon as that buy is confirmed, for the exact amount filled, and keep working if the server goes offline.
+- If Binance keeps rejecting them, the engine sells the amount it just bought and logs why.
+- Coins you already held do not get an automatic stop-loss.
+- Binance caps open stop-type orders per pair (currently five on BTC/USDT), which caps how many protected buys can be open there.
+
+### Emergency stop
+
+1. Blocks every new order at once, except a stop-loss still owed to a buy that has just filled. The block is saved, so a restart does not lift it.
+2. Cancels the bot's open buy orders and settles any unknown ones.
+3. Leaves stop-loss and take-profit orders in place, so positions stay protected.
+4. Sells nothing.
+5. Needs your authenticator code to lift.
+
+### When something goes wrong
+
+| Situation | What the bot does |
+|---|---|
+| No answer after sending an order | Marks it unknown, blocks that coin and asks Binance until it is settled. Never resends |
+| Order partly filled | Records and protects only what filled. The rest is cancelled |
+| Order rejected | Logs Binance's reason. The next scheduled run decides again |
+| Same signal twice | Blocked by a database rule |
+| Rate limit or temporary IP ban | Waits as long as Binance says. Orders take priority over history sync |
+| Key invalid or revoked | No new orders, and a clear warning on the dashboard |
+| Not enough balance, or the strategy's budget is used up | Rejected during sizing and logged |
+| A SELL names a buy that has just closed, for example through its stop-loss | Skips that buy and logs it. No other coins are sold in its place |
+| Prices too old | Rejected and logged |
+| Binance or the network is down | No new orders. Checks its records against Binance before trading resumes |
+| Database is down | No new orders, because an order must be saved before it is sent |
+| Bot or server restarts | Checks its records against Binance first, then returns to its previous state. Missed runs are skipped, not replayed |
+| Records differ from Binance | Binance's figures win. The difference is logged, and the coin is paused if it cannot be explained |
+| Another copy of the bot is running elsewhere | Sees bot orders it did not create, and stops trading |
+| You trade by hand while the bot runs | It uses your actual balances from its next check. If you sell coins a strategy bought, that strategy's buys are reduced to match, oldest first |
+
+### Paper trading
+
+- Uses live public prices and order books from Binance. This needs no key.
+- Orders fill against the real order book, so a large order gets a worse price or a partial fill.
+- Sizing, risk checks and order tracking are the same code as live. Only the last step differs.
+- Fees use your account's real rates once a read-only key is connected, otherwise a rate you enter.
+- You start from an amount you enter or from a copy of your real Spot balances. The copy shows how the bot would treat coins you already hold.
+
+## 7. How profit is calculated
+
+Every Binance record becomes signed entries in a ledger, such as −100 USDT and +0.5 SOL. Balances, cost and P&L are all calculated from that ledger.
+
+| Figure | Definition |
+|---|---|
+| Portfolio value | Everything in Spot, Funding and Simple Earn at current prices, in USDT |
+| Net invested | Money and coins put in minus taken out, each valued in USDT at the time. Moves between your own wallets do not count |
+| Realised P&L | Sale value − what those coins cost − fees. Converting one coin to another counts as a sale |
+| Unrealised P&L | Current value − cost of the coins you still hold |
+| Rewards | Earn interest and airdrops, at their value on arrival, shown separately |
+| Overall return | Total P&L ÷ total put in |
+| Growth chart and maximum drawdown | Time-weighted, so deposits and withdrawals do not look like gains or losses |
+| Win rate, average win and loss, profit factor, holding time | Based on closed trades. For your account, a trade is one sale matched to its cost. For a strategy, it is one buy, from opening to closing |
+
+One check ties everything together, and must balance for every day of your history:
+
+```
+portfolio value − net invested
+    = realised P&L + unrealised P&L + rewards
+      + gains on coins you withdrew − withdrawal fees
+```
+
+A withdrawal is not a sale. Any gain on withdrawn coins has its own line and never counts as trading profit.
+
+**Account and strategy results will differ, and both are right.** Say you hold 1 BTC bought at 20,000. A strategy buys 0.1 BTC at 90,000 and sells it at 95,000. The strategy made 500. Your account's realised P&L rises by 7,500, because the oldest coins count as sold first. The app labels the two separately. When a strategy sells coins you already held, the result belongs to your account, not to the strategy.
+
+**A strategy's result follows its own buys.** A sale is matched to the buys it names, or to the strategy's oldest buys when it gives a fraction. Each strategy's results are also saved once a day for each pair, so you can compare strategies over time.
+
+## 8. What history Binance can provide
+
+| Records | How far back | Notes |
+|---|---|---|
+| Spot trades | No stated limit | One pair at a time. The first sweep of all 3,773 pairs, including 2,387 that no longer trade, takes about 25 minutes at half of Binance's rate limit. Later syncs check the pairs you use, plus a weekly full sweep. Pairs Binance has removed from its list cannot be requested |
+| Orders | No stated limit, except cancelled or expired orders with no fills, which are archived after 90 days | |
+| Deposits and withdrawals | No stated limit | 90 days per request |
+| Convert | No stated limit | 30 days per request |
+| Fiat deposits, withdrawals and card purchases | No stated limit | |
+| Simple Earn | No stated limit | 30 days per request |
+| Rewards and airdrops | No stated limit | 180 days per request |
+| Small-balance conversions to BNB | Last 100, and only since 1 December 2020 | |
+| Binance Pay | Last 18 months | |
+| P2P trades | **Last 6 months** | |
+| Transfers between your own wallets | **Last 6 months** | |
+| Daily account snapshots | **Last month** | Past portfolio values are rebuilt from your records and historical prices instead |
+
+"No stated limit" means Binance's documentation gives none. Phase 2 will show what your account actually returns.
+
+**How gaps are handled.** Any period Binance cannot supply is shown as a gap, with the reason. Two checks also catch gaps nobody announces: a coin balance that would have gone below zero means an incoming record is missing, and the final total must match your real balance. Figures affected by a gap are marked incomplete. You can fill a gap by importing a statement exported from Binance, or by adding an entry by hand. Both stay labelled as such.
+
+## 9. Security and isolation
+
+### Your Binance key
+
+There are two ways to connect:
+
+- **Recommended:** the app creates an Ed25519 key pair and shows you the public half to paste into Binance. The private half never leaves the machine the app runs on.
+- **Also supported:** you enter a classic API key and secret key. This works, but Binance now describes that key type as deprecated.
+
+| Permission | On your computer | In production |
+|---|---|---|
+| Reading | Required | Required |
+| Spot trading | **Must be off** | Required |
+| Withdrawals | **Must be off** | **Must be off** |
+| Margin loans, futures, options, transfers | **Must be off** | **Must be off** |
+| Restricted to known IP addresses | Optional | Required |
+
+- Permissions are checked when you connect, every time the engine starts, and daily. A failed check blocks trading.
+- Keys are encrypted in the database. The decryption key is kept outside the database and outside Git.
+- After saving, only the last four characters of the API key are ever shown. Keys, secrets and signatures are removed from logs, and a test checks this.
+- The project contains no code for withdrawals, margin or futures, and a test checks this too.
+- Disconnecting stops the bot and deletes the stored key. Your synced history stays. It warns you first if stop-loss orders are still open on Binance.
+- One Binance account is connected at a time, and each account keeps its own history. A new key for the same account continues that history. A different account starts a separate one, so the two never mix. Binance's user ID tells them apart.
+
+### Signing in
+
+- One account, created from the command line. There is no sign-up page.
+- Password plus authenticator code. Sessions expire and can be revoked. Repeated failures lock the login for a while.
+- Starting the bot, changing keys, loosening a risk limit and lifting the emergency stop ask for the code again.
+
+### Keeping paper and live apart
+
+There are five separate barriers, so a single mistake is not enough to send a real order from your computer:
+
+1. The live order module is not installed locally.
+2. The local Binance client can only make read requests from a fixed list.
+3. The local app refuses any key that can trade.
+4. Each database is stamped *paper* or *live* when it is created. A program built for the other kind refuses to start.
+5. Local and production use different databases, encryption keys and settings.
+
+There is no paper/live switch anywhere in the app. Paper-trading screens always carry a "Simulated" label.
+
+## 10. Database schema
+
+Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored in UTC. Rows that belong to one account carry its `account_id`. Detail tables, such as `snapshot_assets`, get it from their parent row.
+
+**Access and environment**
+
+| Table | Main columns | Rule |
+|---|---|---|
+| `app_environment` | environment, created_at | One row. Must match the build, or nothing starts |
+| `users` | username, password_hash, totp_secret_encrypted, failed_logins, locked_until | |
+| `sessions` | user_id, token_hash, csrf_hash, expires_at, last_seen_at, reauthenticated_at, revoked_at | Stores hashes only |
+
+**Accounts and market data**
+
+| Table | Main columns | Rule |
+|---|---|---|
+| `exchange_accounts` | exchange, kind, exchange_user_id, account_type, maker_fee, taker_fee, connected_at, disconnected_at, updated_at | `kind` is real or simulated. Only one real account can be connected at a time |
+| `binance_credentials` | account_id, key_type, api_key_last4, sealed_key, permissions, status, status_reason, checked_at | Encrypted. Deleted on disconnect |
+| `balances` | account_id, wallet, asset, free, locked, as_of | |
+| `trading_pairs` | symbol, base_asset, quote_asset, status, filters, updated_at | Shared by all accounts |
+| `candles` | symbol, interval, open_time, open, high, low, close, volume | Unique per symbol, interval and open_time |
+
+**History: real Binance data**
+
+| Table | Main columns | Rule |
+|---|---|---|
+| `sync_jobs` | account_id, stream, trigger, status, attempts, progress, started_at, finished_at, error | |
+| `sync_coverage` | account_id, stream, scope, from_time, to_time, status, reason | Drives the gap display |
+| `raw_records` | account_id, stream, binance_id, payload, origin, fetched_at | Unique per account, stream and binance_id. Never changed |
+| `transactions` | account_id, raw_record_id, type, symbol, occurred_at, origin, note | |
+| `ledger_entries` | transaction_id, asset, amount, wallet, role, usdt_value, price_source | Signed amounts. A balance is their sum |
+| `balance_differences` | account_id, asset, ledger_amount, binance_amount, difference, explanation, checked_at | |
+
+**Profit: can always be rebuilt from history**
+
+| Table | Main columns | Rule |
+|---|---|---|
+| `lots` | account_id, asset, source_entry_id, acquired_at, quantity, remaining, unit_cost_usdt | |
+| `lot_disposals` | lot_id, ledger_entry_id, kind, quantity, proceeds_usdt, cost_usdt, fee_usdt, realised_pnl, held_seconds | |
+| `portfolio_snapshots` | account_id, taken_at, period, total_value, available, net_invested, realised_pnl, unrealised_pnl, rewards, fees, return_index, complete | `complete` is false when a gap affects the figures |
+| `snapshot_assets` | snapshot_id, asset, quantity, price, value | |
+
+**Strategies and bot**
+
+| Table | Main columns | Rule |
+|---|---|---|
+| `strategies` | name, strategy_type, status, run_every, current_version, archived_at | Deleting archives it, so past trades keep their strategy |
+| `strategy_versions` | strategy_id, version, parameters, risk_overrides, budget_usdt, code_hash, created_at | Never changed. An edit adds a version |
+| `strategy_pairs` | strategy_id, symbol, enabled | |
+| `strategy_memory` | account_id, strategy_id, symbol, state, updated_at | |
+| `strategy_daily` | account_id, strategy_id, symbol, day, realised_pnl, unrealised_pnl, fees, value_held, closed_buys | One row per account, strategy, symbol and day. Can be rebuilt from fills and prices |
+| `risk_settings` | version, every limit in section 6, protected_amounts, created_at | An edit adds a version |
+| `daily_risk` | account_id, day, opening_equity, transfers, current_pnl, limit_hit_at | |
+| `bot_state` | status, reason, started_at, heartbeat_at, last_run_at, changed_by | One row |
+| `bot_commands` | command, payload, requested_by, requested_at, handled_at, result | |
+
+**Decisions, orders and audit**
+
+| Table | Main columns | Rule |
+|---|---|---|
+| `evaluations` | account_id, strategy_id, strategy_version, symbol, scheduled_at, signal, reason, indicators, market_snapshot, error | Unique per strategy, symbol and scheduled_at |
+| `risk_decisions` | evaluation_id, approved, quantity, limiting_rule, checks, risk_settings_version | `checks` holds every rule with its limit, actual value and result |
+| `orders` | account_id, client_order_id, risk_decision_id, binance_order_id, symbol, side, purpose, closes, type, requested_quantity, executed_quantity, average_price, limit_price, stop_price, realised_pnl, status, status_reason, balance_before, balance_after, created_at, sent_at, finished_at | client_order_id is unique and saved before sending. `closes` lists the buys a sale should close, so its fills can still be matched after a restart |
+| `order_events` | order_id, from_status, to_status, source, payload, occurred_at | |
+| `fills` | account_id, order_id, symbol, binance_trade_id, price, quantity, fee, fee_asset, fee_usdt, occurred_at | Unique per account, symbol and binance_trade_id |
+| `buys` | account_id, strategy_id, symbol, order_id, quantity, remaining, average_cost, stop_loss, take_profit, opened_at, closed_at, realised_pnl, fees | One row for each buy a strategy makes. `remaining` is what is left of it |
+| `buy_closes` | buy_id, fill_id, kind, quantity, cost_usdt, proceeds_usdt, fee_usdt, realised_pnl, closed_at | Links each sale to the buys it closed, including coins you sold by hand. Unique per buy and fill |
+| `audit_log` | occurred_at, actor, category, severity, event, related_ids, details | Can be added to, never edited or deleted |
+
+**Paper exchange: local database only**
+
+| Table | Main columns | Rule |
+|---|---|---|
+| `paper_balances` | asset, free, locked | The simulated exchange's own books |
+| `paper_orders` | client_order_id, symbol, side, type, quantity, price, stop_price, status | |
+
+Two rules keep the figures honest:
+
+- **Portfolio figures come only from the history tables.** The bot's tables add which strategy was responsible, matched by Binance's trade ID, so a bot trade is never counted twice.
+- **Simulated trades never enter the history tables.** On your computer, the bot's orders belong to a separate simulated account.
+
+## 11. Implementation plan
+
+All ten pages exist from Phase 1. Until a page has real data, it says what is not connected yet. It never shows sample figures.
+
+| Page | Contents | Filled in |
+|---|---|---|
+| Dashboard | Value, available balance, invested, P&L, return, fees, trade count, allocation | Phase 3 |
+| Portfolio | Holdings by coin and wallet, cost, current value, history gaps | Phases 2 and 3 |
+| Analytics | Value and growth, P&L, daily to yearly performance, allocation over time. Win rate, average win and loss, profit factor, drawdown, volume and holding time. Results by coin and pair, and day by day for each strategy | Phase 3, strategies in Phase 4 |
+| Transaction History | Deposits, withdrawals, trades, orders, fees, converts and transfers, with search and filters | Phase 3 |
+| Trading Bot | Status, start, stop and emergency stop. Active strategies and pairs, open positions, available balance, capital allocated, recent signals and orders, daily P&L, run time, last run | Phase 4 |
+| Strategies | Create, edit, archive, pause and resume, for a whole strategy or a single pair. Parameters, schedule, budget and run history. Pairs come from Binance's live list, and only those open for Spot trading can be enabled | Phase 4 |
+| Open Positions | What the bot and you hold. Each of the bot's open buys is listed with its stop-loss, take-profit and current result | Phase 4 |
+| Order History | Every bot order with its signal, risk checks, fills and reason. Rejected ones too | Phase 4 |
+| Risk Management | All limits and strategy budgets, how much of each is used, daily loss | Phase 4 |
+| Settings | Binance connection, sync, errors, sign-in | Phases 1 and 2 |
+
+The look is a dark, compact trading terminal: one accent colour, digits that line up in columns, and gains and losses marked with a sign as well as a colour. Tables and charts reflow for phones. You will see the Dashboard design in Phase 1 before the other pages are built on it.
+
+### Phase 1: Foundation
+
+**Builds:** Git repository, PostgreSQL, schema migrations, the paper/live stamp, sign-in, the dashboard with all ten pages, and automated checks for tests, types and leaked secrets.
+
+**Done when:**
+- You can sign in with a password and authenticator code, and end all sessions.
+- You are happy with the look of the Dashboard, and every page works at desktop and phone sizes.
+- A program started against the wrong kind of database refuses to run.
+
+**From you:** choose your password when the setup command asks.
+
+### Phase 2: Binance connection and history
+
+**Builds:** key setup and permission checks, the read-only client with rate limiting, balances, open orders, every record type in section 8, gap tracking, statement import, and manual and scheduled sync.
+
+**Done when:**
+- For every coin, your history adds up to your real balance, or the difference is listed with a reason.
+- Running the sync twice changes nothing.
+- An interrupted sync continues where it stopped.
+- A key that can trade or withdraw is refused.
+- In tests with two accounts, their histories never mix.
+
+**From you:** a read-only key, which you enter in the app yourself. If there are gaps, one statement exported from Binance. I could not confirm that file's layout from Binance's documentation, so I need a real one to work from.
+
+### Phase 3: Portfolio analytics
+
+**Builds:** historical prices, cost matching, P&L, the daily value series, charts with date ranges, searchable tables and trading statistics.
+
+**Done when:**
+- The check in section 7 balances for every day of your history.
+- Hand-worked examples match exactly, including fees paid in BNB, converts, withdrawals and missing records.
+- You have compared the main figures with the Binance app.
+
+**From you:** that comparison.
+
+### Phase 4: Trading engine, paper only
+
+**Builds:** the strategy interface and loader, position sizing, risk limits, strategy budgets, paper trading, order tracking, a record of each buy, stop-loss and take-profit, daily strategy results, the emergency stop, the audit log and the five bot pages. Tests use a stand-in strategy that returns a scripted list of signals.
+
+**Done when:**
+- Thousands of generated cases never break a limit or a strategy's budget.
+- Several buys of one coin can be open at once. Closing one leaves the others and their stop-losses untouched.
+- Each strategy's daily results add up to the results of its buys.
+- Every row of the "When something goes wrong" table has a passing test, including crashes just before and just after an order is sent.
+- One screen shows the signal, every risk check and the outcome for any order or rejection.
+- The bot runs unattended in paper mode for several days with no unexplained difference.
+
+**From you:** your risk settings, your first strategy (as a file, or as rules for me to turn into one), and a few days with this computer left on for the unattended run.
+
+### Phase 5: Live trading
+
+**Builds:** the live order module, fill notifications, reconciliation with Binance, the production build, server setup and backups.
+
+**Done when:**
+- The Phase 4 failure tests also pass for the live module, against a fake Binance server.
+- A full order cycle passes in Binance Demo Mode, Binance's own practice environment.
+- Tests prove that the local build cannot send an order.
+- A database backup has been restored successfully.
+
+**From you:** a server, a demo key, then the real trading key. You enter the keys and you press Start. I will not handle your real keys, or place or start real trades.
+
+### Phase 6: Finish
+
+**Builds:** interface polish, end-to-end tests, a security review, and guides for setup, deployment, recovery and creating Binance keys.
+
+**Done when:**
+- Following the guides on a clean machine gives a working system.
+- Every security finding is fixed or listed with a reason.
+
+## 12. Later decisions and known limits
+
+### To decide by Phase 5
+
+- **Server.** It needs a fixed IP address, because Binance only allows trading on keys restricted to known addresses. It must run all the time, so hosts such as Vercel do not fit. It must also be in a location Binance serves: API calls from some countries, including the US, are refused. We should test from the server before you commit to it.
+- **Access to the live dashboard.** Either a private network such as Tailscale, or a public HTTPS address. I suggest the private network, since you are the only user.
+- **Alerts.** These are not in your spec. While the dashboard is closed, nothing would tell you that the bot has stopped or hit its loss limit. Telegram or email alerts would fit into Phase 5 if you want them.
+
+### Known limits
+
+- A stop-loss limits the planned loss, not the worst case. A sudden price drop can fill below it.
+- Paper trading cannot show how your own order would move the market, so live results will differ.
+- Risk levels and strategy rules are your decisions. The app enforces them but does not recommend any.
+
+## 13. Sources
+
+Checked on 22 December 2026.
+
+- [Binance Spot REST API](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md): order IDs, unknown outcomes, trade history rules, request expiry
+- [Binance Spot API changelog](https://github.com/binance/binance-spot-api-docs/blob/master/CHANGELOG.md): signing change, removal of the old fill notifications
+- [API key types](https://github.com/binance/binance-spot-api-docs/blob/master/faqs/api_key_types.md): Ed25519 recommended, HMAC deprecated
+- [Demo Mode](https://github.com/binance/binance-spot-api-docs/blob/master/demo-mode/general-info.md)
+- [Error codes](https://github.com/binance/binance-spot-api-docs/blob/master/errors.md): 90-day order archive
+- [Binance's official Python SDK](https://github.com/binance/binance-connector-python): history limits for deposits, transfers, P2P, Pay, convert and rewards
+- [How to create API keys on Binance](https://www.binance.com/en/support/faq/detail/360002502072): trading requires IP restriction
+- [Binance developer forum on error 451](https://dev.binance.vision/t/api-error-451-unavailable-for-legal-reasons/13828): refused locations
+- Pair counts, rate limits and the BTC/USDT rules came from Binance's live `exchangeInfo` response

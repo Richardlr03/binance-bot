@@ -1,0 +1,21 @@
+"""Database connections."""
+
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.settings import Settings
+
+type Database = sessionmaker[Session]
+
+
+def make_engine(settings: Settings) -> Engine:
+    return create_engine(
+        settings.database_url.get_secret_value(),
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 5, "options": "-c timezone=UTC"},
+    )
+
+
+def make_database(engine: Engine) -> Database:
+    """Use as `with database.begin() as db:`. It commits at the end, or rolls back on an error."""
+    return sessionmaker(engine, expire_on_commit=False)

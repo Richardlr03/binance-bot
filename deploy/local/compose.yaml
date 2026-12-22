@@ -1,0 +1,43 @@
+# The databases used on this computer. Paper trading only.
+name: binance-bot-local
+
+services:
+  db:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: bot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run "uv run bot new-env" first}
+      POSTGRES_DB: bot_paper
+    ports:
+      # Port 5432 is taken by another PostgreSQL on this computer.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      # Checking over TCP avoids the temporary server PostgreSQL runs while it sets itself up.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bot", "-d", "bot_paper"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Tests use their own server, so a mistake in a test can never reach your data.
+  # It keeps everything in memory, and forgets it when it stops.
+  test-db:
+    image: postgres:18.7-alpine
+    profiles: [test]
+    command: ["postgres", "-c", "fsync=off", "-c", "full_page_writes=off", "-c", "synchronous_commit=off"]
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test # pragma: allowlist secret
+    ports:
+      - "127.0.0.1:5434:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "test"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  db:
