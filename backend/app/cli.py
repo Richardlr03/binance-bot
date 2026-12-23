@@ -2,51 +2,44 @@
 
 import argparse
 import getpass
-import secrets
+import signal
 import sys
-from base64 import b64encode
 from collections.abc import Callable
 from io import StringIO
 
 import pyotp
 import segno
 import uvicorn
-from nacl.secret import SecretBox
-from nacl.utils import random as random_bytes
 from sqlalchemy import Engine
 from sqlalchemy.exc import OperationalError
 
-from app.core import accounts, audit, sessions
+from app.core import accounts, audit, local_env, sessions
 from app.core.accounts import AccountError
 from app.core.clock import utc_now
 from app.core.db import make_database, make_engine
+from app.core.local_env import LocalEnvError
 from app.core.logs import set_up_logging
 from app.core.migrate import set_up_database
-from app.core.settings import LOCAL_ENV_FILE, Settings, load_settings
+from app.core.settings import (
+    LOCAL_ENV_FILE,
+    WORKER_ENV_FILE,
+    Settings,
+    SettingsProblem,
+    load_settings,
+    load_worker_settings,
+)
 from app.core.stamp import WrongDatabaseError, require_environment
+from app.portfolio import ledger
+from app.portfolio.compare import compare
+from app.portfolio.connection import current_account
 
 ISSUER = "Binance bot"
 
 
 def new_env() -> None:
-    """Create deploy/local/.env with new random passwords, unless it already exists"""
-    if LOCAL_ENV_FILE.exists():
-        print(f"{LOCAL_ENV_FILE} already exists. Nothing was changed.")
-        return
-    password = secrets.token_urlsafe(24)
-    key = b64encode(random_bytes(SecretBox.KEY_SIZE)).decode()
-    lines = [
-        "# Made by `uv run bot new-env`. Never share this file or commit it to Git.",
-        "BOT_ENVIRONMENT=paper",
-        f"POSTGRES_PASSWORD={password}",
-        f"BOT_DATABASE_URL=postgresql+psycopg://bot:{password}@127.0.0.1:5433/bot_paper",
-        "# Encrypts the authenticator secret. If it is lost, run `uv run bot reset-account`.",
-        f"BOT_SECRET_KEY={key}",
-    ]
-    # Mode "x" fails if the file appeared in the meantime, so a key can never be overwritten.
-    with LOCAL_ENV_FILE.open("x", encoding="utf-8", newline="\n") as file:
-        file.write("\n".join(lines) + "\n")
-    print(f"Created {LOCAL_ENV_FILE}")
+    """Make the passwords and keys in deploy/local, or add the ones that are missing"""
+    changed = local_env.prepare(LOCAL_ENV_FILE, WORKER_ENV_FILE)
+    print("\n".join(f"Wrote {file}" for file in changed) or "The local passwords are in place.")
 
 
 def init_db(settings: Settings, engine: Engine) -> None:
@@ -113,6 +106,40 @@ def api(settings: Settings, engine: Engine) -> None:
     )
 
 
+def sync(settings: Settings, engine: Engine) -> None:
+    """Read your Binance history. It keeps running, next to the web API"""
+    # Loaded only here, so that the web API never has the code that contacts Binance.
+    from app.portfolio.worker import AlreadyRunning, Worker
+
+    require_environment(engine, settings.environment)
+    set_up_logging()
+    worker = Worker(load_worker_settings(), engine)
+    for name in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(name, lambda *_: worker.stop())
+    place = "Demo Trading" if settings.binance_account == "demo" else "your real account"
+    print(f"The sync program is running, for {place}. Stop it with Ctrl+C.", flush=True)
+    try:
+        worker.run()
+    except AlreadyRunning as error:
+        sys.exit(str(error))
+
+
+def rebuild_history(settings: Settings, engine: Engine) -> None:
+    """Work out your history again from the records that were read, after a correction"""
+    require_environment(engine, settings.environment)
+    now = utc_now()
+    with make_database(engine).begin() as db:
+        account = current_account(db, settings.binance_account)
+        if account is None:
+            sys.exit("There is no history yet.")
+        records = ledger.rebuild(db, account.id)
+        compare(db, account.id, now)
+        audit.record(
+            db, now, actor="command line", category="portfolio", event="History worked out again"
+        )
+    print(f"Worked out your history again from {records} records.")
+
+
 def _ask_new_password(username: str) -> str:
     while True:
         password = getpass.getpass(
@@ -158,6 +185,8 @@ COMMANDS: dict[str, Command] = {
     "reset-account": reset_account,
     "end-sessions": end_sessions,
     "api": api,
+    "sync": sync,
+    "rebuild-history": rebuild_history,
 }
 
 
@@ -169,14 +198,14 @@ def main() -> None:
         choices.add_parser(name, help=command.__doc__)
     chosen = parser.parse_args().command
 
-    if chosen == "new-env":
-        new_env()
-        return
     try:
+        if chosen == "new-env":
+            new_env()
+            return
         settings = load_settings()
         engine = make_engine(settings)
         COMMANDS[chosen](settings, engine)
-    except (AccountError, WrongDatabaseError) as error:
+    except (AccountError, LocalEnvError, SettingsProblem, WrongDatabaseError) as error:
         sys.exit(str(error))
     except OperationalError:
         # The full error includes the database address, so it is not shown.

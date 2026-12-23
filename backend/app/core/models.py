@@ -4,6 +4,7 @@ Other tables arrive in the phase that first uses them. docs/proposal.md lists th
 """
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -15,6 +16,7 @@ from sqlalchemy import (
     Index,
     LargeBinary,
     MetaData,
+    Numeric,
     Text,
     func,
     text,
@@ -38,6 +40,8 @@ class Base(DeclarativeBase):
         bytes: LargeBinary,
         datetime: DateTime(timezone=True),
         dict[str, Any]: JSONB,
+        # Amounts and prices are never floating point.
+        Decimal: Numeric(38, 18),
     }
 
 

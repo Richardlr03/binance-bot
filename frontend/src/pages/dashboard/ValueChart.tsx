@@ -94,7 +94,8 @@ export function ValueChart({ days, picked, onPick }: Props) {
           ? `${formatDay(day.day)}: value ${formatMoney(day.portfolio_value)}, net invested ${formatMoney(day.net_invested)} USDT`
           : ""
       }
-      className="h-full touch-pan-y rounded"
+      // Cuts off the old drawing when the window gets narrower, until the new one is there.
+      className="h-full touch-pan-y overflow-hidden rounded"
       onPointerDown={point}
       onPointerMove={point}
       onPointerLeave={() => onPick(null)}

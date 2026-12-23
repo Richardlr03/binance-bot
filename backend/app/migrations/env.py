@@ -3,6 +3,7 @@
 from alembic import context
 from sqlalchemy import Connection
 
+import app.portfolio.models  # noqa: F401 - adds its tables to the metadata below
 from app.core.db import make_engine
 from app.core.models import Base
 from app.core.settings import load_settings

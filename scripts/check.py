@@ -26,11 +26,15 @@ COMPOSE = [
 
 type Check = tuple[str, list[str], Path]
 
+SYNC, DEMO = "tests/backend/test_sync.py", "tests/backend/test_demo.py"
 TOGETHER: list[Check] = [
     ("Python style", ["ruff", "check", "."], ROOT),
     ("Python layout", ["ruff", "format", "--check", "."], ROOT),
     ("Python types", ["mypy"], ROOT),
-    ("Python tests", ["pytest"], ROOT),
+    # In parts, because these two take about as long to test as everything else together.
+    ("Python tests, sync", ["pytest", SYNC], ROOT),
+    ("Python tests, Demo Trading", ["pytest", DEMO], ROOT),
+    ("Python tests, the rest", ["pytest", f"--ignore={SYNC}", f"--ignore={DEMO}"], ROOT),
     ("Leaked secrets", ["python", "scripts/check_secrets.py"], ROOT),
     ("Dashboard style", ["pnpm", "lint"], FRONTEND),
     ("Dashboard types", ["pnpm", "types"], FRONTEND),

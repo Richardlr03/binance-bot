@@ -66,7 +66,9 @@ def start(
     return new
 
 
-def find(db: Session, settings: Settings, now: datetime, token: str) -> SignedIn | None:
+def find(
+    db: Session, settings: Settings, now: datetime, token: str, *, in_use: bool = True
+) -> SignedIn | None:
     found = db.execute(
         select(UserSession, User.username)
         .join(User, User.id == UserSession.user_id)
@@ -75,7 +77,7 @@ def find(db: Session, settings: Settings, now: datetime, token: str) -> SignedIn
     if found is None:
         return None
     row, username = found
-    if now - row.last_seen_at >= TOUCH_EVERY:
+    if in_use and now - row.last_seen_at >= TOUCH_EVERY:
         row.last_seen_at = now
     return SignedIn(
         session_id=row.id,
@@ -83,6 +85,15 @@ def find(db: Session, settings: Settings, now: datetime, token: str) -> SignedIn
         username=username,
         expires_at=row.expires_at,
         csrf_hash=row.csrf_hash,
+    )
+
+
+def note_confirmation(db: Session, now: datetime, signed_in: SignedIn) -> None:
+    """The person has just proved again, with a new code, that it is them."""
+    db.execute(
+        update(UserSession)
+        .where(UserSession.id == signed_in.session_id)
+        .values(reauthenticated_at=now)
     )
 
 

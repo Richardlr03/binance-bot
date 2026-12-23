@@ -1,6 +1,6 @@
 # Binance portfolio and trading platform: proposal
 
-**Status: waiting for your approval.** No application code has been written yet. 22 December 2026.
+**Status: approved** on 22 December 2026. Changed on 23 December 2026: this computer works with [Binance Demo Trading first](#this-computer-works-with-binance-demo-trading-first), and with your real account later. The [README](../README.md) says what has been built so far.
 
 1. [Summary](#1-summary)
 2. [What your four answers mean](#2-what-your-four-answers-mean)
@@ -20,7 +20,7 @@
 
 A Python backend runs as three separate programs: a web API for the dashboard, a sync worker that collects your Binance history, and a trading engine that runs your strategies. They share one PostgreSQL database, and a React dashboard sits on top. The bot keeps running whether or not the dashboard is open.
 
-The same code runs on your computer (paper trading) and on a server (live trading), with one difference: the module that can place a real order is only installed on the server.
+The same code runs on your computer, where the bot trades with virtual money in Binance Demo Trading, and on a server, where it trades for real. One thing differs: the module that can place a real order is only installed on the server.
 
 The work follows your six phases. I stop at the end of each one so you can check the result.
 
@@ -46,9 +46,16 @@ You write the buy and sell logic in a `strategies/` folder. In the dashboard you
 
 The app ships with no trading strategies, and no AI model takes part in any trading decision.
 
-### Your computer reads real history with a read-only key
+### This computer works with Binance Demo Trading first
 
-Portfolio and analytics show your real account from Phase 2 onwards, so your history is stored in the database on this computer. Bot trades there are always simulated.
+You changed this on 23 December 2026. Before that, this computer was going to read your real account from the start, and a simulator of our own was going to fill the bot's orders.
+
+Demo Trading is Binance's own practice environment. It has the same trading pairs, rules and limits as the real exchange, and prices that are close to the real ones, but the money is virtual. In practice:
+
+- **The app connects to Demo Trading like to a real account**, with an API key that only works there. The portfolio, the analytics and the bot all use that virtual account first.
+- **Binance fills the bot's orders**, so what gets tested is the code that will later trade for real. Section 6 says what this can and cannot show.
+- **Your history starts when you connect**, because the virtual coins you are given leave no record that the app can read.
+- **Your real account comes in Phase 5.** This computer first only reads it, with a key that can do nothing else, so that you can check its history before the bot trades it. A setting decides which account this computer uses. The two keep separate histories, and no figure ever mixes them.
 
 ### The code lives in `C:\dev\binance-bot`
 
@@ -60,11 +67,11 @@ Tell me if any of these is wrong. Otherwise I will build on them.
 
 | # | I am assuming | If that is wrong |
 |---|---|---|
-| 1 | Your account is on Binance.com | Binance.US has a separate API, which would change Phase 2 |
+| 1 | Your account is on Binance.com, and Demo Trading is offered in your country | Binance.US has a separate API, which would change Phase 2. Without Demo Trading, the bot needs a simulator of our own in Phase 4 |
 | 2 | In your account's P&L, coins sold are matched to your oldest purchase first (FIFO) | Average cost is possible, but realised P&L would show different figures |
 | 3 | Coins sent in from outside Binance cost their market price on arrival, because Binance does not know what you paid | You will be able to correct the cost of any deposit by hand |
 | 4 | A trading day starts at 00:00 UTC, which is 10:00 in Sydney (11:00 during daylight saving) | Daily P&L and the daily loss limit can use another time |
-| 5 | Portfolio value covers Spot, Funding and Simple Earn | Results from Margin, Futures or other products are not included. Transfers to them are shown as leaving the portfolio |
+| 5 | Portfolio value covers Spot, Funding and Simple Earn. In Demo Trading it is only Spot, because the others do not exist there | Results from Margin, Futures or other products are not included. Transfers to them are shown as leaving the portfolio |
 | 6 | The bot may trade any Spot pair, with all limits measured in USDT | Restricting it to USDT pairs would make Phase 4 simpler |
 
 ## 4. Architecture
@@ -81,12 +88,14 @@ Tell me if any of these is wrong. Otherwise I will build on them.
                                     +-------------+  +----------------+
                                     | Sync worker |  | Trading engine | --> Strategy process
                                     +-------------+  +----------------+
-                                             |          |            |
-                                   read-only |          |            |
-                                             v          v            v
-                                         Binance   Paper broker   Live broker --> Binance
-                                                   (local)        (production)
+                                             |                |
+                                   only reads|                | orders
+                                             v                v
+                        On your computer:  Binance Demo Trading (virtual money)
+                        On the server:     Binance (real money)
 ```
+
+In this table, "Binance" means Demo Trading on your computer and the real exchange on the server.
 
 | Program | Job | Contacts Binance | Can place real orders |
 |---|---|---|---|
@@ -111,7 +120,7 @@ C:\dev\binance-bot
 |   |-- portfolio/    history sync, ledger, P&L, analytics
 |   |-- strategies/   strategy interface, loader, strategy process
 |   |-- risk/         position sizing and limits
-|   |-- execution/    order tracking, reconciliation, paper broker
+|   |-- execution/    order tracking, reconciliation, orders in Demo Trading
 |   |-- engine/       schedule, main loop, emergency stop
 |   `-- api/          login and dashboard endpoints
 |-- live_broker/      the only code that can place a real order (separate package)
@@ -283,13 +292,16 @@ Binance treats an order ID as unique only among *open* orders. Once an order has
 | Another copy of the bot is running elsewhere | Sees bot orders it did not create, and stops trading |
 | You trade by hand while the bot runs | It uses your actual balances from its next check. If you sell coins a strategy bought, that strategy's buys are reduced to match, oldest first |
 
-### Paper trading
+### Trading in Demo Trading
 
-- Uses live public prices and order books from Binance. This needs no key.
-- Orders fill against the real order book, so a large order gets a worse price or a partial fill.
-- Sizing, risk checks and order tracking are the same code as live. Only the last step differs.
-- Fees use your account's real rates once a read-only key is connected, otherwise a rate you enter.
-- You start from an amount you enter or from a copy of your real Spot balances. The copy shows how the bot would treat coins you already hold.
+On your computer, the bot's orders go to Binance Demo Trading. According to Binance it always has the same features as the real exchange, and exactly the same trading rules and limits.
+
+- **The code is the same as for live trading**, from the signal to the stop-loss. Only the address and the key differ.
+- **Binance fills the orders and charges the fees**, with virtual money. You start with the virtual funds you are given, and you can reset them on Binance whenever you like. The bot then has to be stopped first, and your history starts again.
+- **The bot treats those funds like your own coins.** If you hold some of them before it starts, you can see how it deals with coins that it did not buy.
+- **Prices and order books are similar to the real ones, not equal.** Binance itself warns that a strategy that works there may not work on the real exchange.
+- **It is closed for maintenance now and then**, for one to eight hours. The bot handles that like any other time when Binance cannot be reached.
+- **Binance does not produce failures on request.** Lost answers, rejected orders and crashes are tested against a stand-in for Binance, on your computer.
 
 ## 7. How profit is calculated
 
@@ -298,7 +310,7 @@ Every Binance record becomes signed entries in a ledger, such as −100 USDT and
 | Figure | Definition |
 |---|---|
 | Portfolio value | Everything in Spot, Funding and Simple Earn at current prices, in USDT |
-| Net invested | Money and coins put in minus taken out, each valued in USDT at the time. Moves between your own wallets do not count |
+| Net invested | Money and coins put in minus taken out, each valued in USDT at the time. Moves between your own wallets do not count. In Demo Trading, the virtual coins you start with count as put in |
 | Realised P&L | Sale value − what those coins cost − fees. Converting one coin to another counts as a sale |
 | Unrealised P&L | Current value − cost of the coins you still hold |
 | Rewards | Earn interest and airdrops, at their value on arrival, shown separately |
@@ -322,6 +334,8 @@ A withdrawal is not a sale. Any gain on withdrawn coins has its own line and nev
 
 ## 8. What history Binance can provide
 
+This section is about your real account. **Demo Trading** only has Spot trades, orders and balances. Everything else in this table does not exist there, and neither the coins you start with nor a reset leave a record. So a history in Demo Trading begins with the balance you have when you connect. After a reset you tell the app to start again.
+
 | Records | How far back | Notes |
 |---|---|---|
 | Spot trades | No stated limit | One pair at a time. The first sweep of all 3,773 pairs, including 2,387 that no longer trade, takes about 25 minutes at half of Binance's rate limit. Later syncs check the pairs you use, plus a weekly full sweep. Pairs Binance has removed from its list cannot be requested |
@@ -337,7 +351,7 @@ A withdrawal is not a sale. Any gain on withdrawn coins has its own line and nev
 | Transfers between your own wallets | **Last 6 months** | |
 | Daily account snapshots | **Last month** | Past portfolio values are rebuilt from your records and historical prices instead |
 
-"No stated limit" means Binance's documentation gives none. Phase 2 will show what your account actually returns.
+"No stated limit" means Binance's documentation gives none. Phase 5 will show what your account actually returns.
 
 **How gaps are handled.** Any period Binance cannot supply is shown as a gap, with the reason. Two checks also catch gaps nobody announces: a coin balance that would have gone below zero means an incoming record is missing, and the final total must match your real balance. Figures affected by a gap are marked incomplete. You can fill a gap by importing a statement exported from Binance, or by adding an entry by hand. Both stay labelled as such.
 
@@ -350,20 +364,21 @@ There are two ways to connect:
 - **Recommended:** the app creates an Ed25519 key pair and shows you the public half to paste into Binance. The private half never leaves the machine the app runs on.
 - **Also supported:** you enter a classic API key and secret key. This works, but Binance now describes that key type as deprecated.
 
-| Permission | On your computer | In production |
-|---|---|---|
-| Reading | Required | Required |
-| Spot trading | **Must be off** | Required |
-| Withdrawals | **Must be off** | **Must be off** |
-| Margin loans, futures, options, transfers | **Must be off** | **Must be off** |
-| Restricted to known IP addresses | Optional | Required |
+| Permission | Demo Trading, on your computer | Real account, on your computer | Real account, in production |
+|---|---|---|---|
+| Reading | Required | Required | Required |
+| Spot trading | Needed from Phase 4 on | **Must be off** | Required |
+| Withdrawals | Does not exist there | **Must be off** | **Must be off** |
+| Margin loans, futures, options, transfers | Does not matter there | **Must be off** | **Must be off** |
+| Restricted to known IP addresses | Optional | Optional | Required |
 
-- Permissions are checked when you connect, every time the engine starts, and daily. A failed check blocks trading.
+- Permissions of a key for your real account are checked when you connect, every time the engine starts, and daily. A failed check blocks trading. Demo Trading cannot tell the app what a key may do, but no key from there can reach your real account.
 - Keys are encrypted in the database. The decryption key is kept outside the database and outside Git.
 - After saving, only the last four characters of the API key are ever shown. Keys, secrets and signatures are removed from logs, and a test checks this.
 - The project contains no code for withdrawals, margin or futures, and a test checks this too.
 - Disconnecting stops the bot and deletes the stored key. Your synced history stays. It warns you first if stop-loss orders are still open on Binance.
-- One Binance account is connected at a time, and each account keeps its own history. A new key for the same account continues that history. A different account starts a separate one, so the two never mix. Binance's user ID tells them apart.
+- A key belongs either to Demo Trading or to your real account, and the app only ever sends it there. Each of the two has its own connection.
+- One account of each kind is connected at a time, and each account keeps its own history. A new key for the same account continues that history. A different account starts a separate one, so the two never mix. Binance's user ID tells them apart.
 
 ### Signing in
 
@@ -371,17 +386,17 @@ There are two ways to connect:
 - Password plus authenticator code. Sessions expire and can be revoked. Repeated failures lock the login for a while.
 - Starting the bot, changing keys, loosening a risk limit and lifting the emergency stop ask for the code again.
 
-### Keeping paper and live apart
+### Keeping virtual and real money apart
 
 There are five separate barriers, so a single mistake is not enough to send a real order from your computer:
 
-1. The live order module is not installed locally.
-2. The local Binance client can only make read requests from a fixed list.
-3. The local app refuses any key that can trade.
-4. Each database is stamped *paper* or *live* when it is created. A program built for the other kind refuses to start.
+1. The module that sends real orders is not installed locally. The code that sends the bot's orders there knows one address only: that of Demo Trading.
+2. Demo Trading has keys of its own. They do not work for your real account, so an order that went to the wrong place would be refused.
+3. When your real account is connected on this computer, the app refuses any key that can trade.
+4. Each database is stamped *paper* or *live* when it is created. A program built for the other kind refuses to start, and a live program refuses to use Demo Trading.
 5. Local and production use different databases, encryption keys and settings.
 
-There is no paper/live switch anywhere in the app. Paper-trading screens always carry a "Simulated" label.
+There is no switch for any of this in the app. Every page says what it shows: Demo Trading, your real account (read only), or live trading.
 
 ## 10. Database schema
 
@@ -399,13 +414,13 @@ Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored 
 
 | Table | Main columns | Rule |
 |---|---|---|
-| `exchange_accounts` | exchange, kind, exchange_user_id, account_type, maker_fee, taker_fee, connected_at, disconnected_at, updated_at | `kind` is real or simulated. Only one real account can be connected at a time |
-| `binance_credentials` | account_id, key_type, api_key_last4, sealed_key, permissions, status, status_reason, checked_at | Encrypted. Deleted on disconnect |
+| `exchange_accounts` | exchange, kind, exchange_user_id, account_type, maker_fee, taker_fee, history_from, connected_at, disconnected_at, updated_at | `kind` is demo or real. Only one account of each kind can be connected at a time. `history_from` is where a history in Demo Trading begins |
+| `binance_credentials` | account_kind, account_id, key_type, api_key_last4, sealed_key, permissions, status, status_reason, checked_at | One for each kind. Encrypted. Deleted on disconnect |
 | `balances` | account_id, wallet, asset, free, locked, as_of | |
 | `trading_pairs` | symbol, base_asset, quote_asset, status, filters, updated_at | Shared by all accounts |
 | `candles` | symbol, interval, open_time, open, high, low, close, volume | Unique per symbol, interval and open_time |
 
-**History: real Binance data**
+**History: what Binance returned, and what is worked out from it**
 
 | Table | Main columns | Rule |
 |---|---|---|
@@ -414,7 +429,7 @@ Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored 
 | `raw_records` | account_id, stream, binance_id, payload, origin, fetched_at | Unique per account, stream and binance_id. Never changed |
 | `transactions` | account_id, raw_record_id, type, symbol, occurred_at, origin, note | |
 | `ledger_entries` | transaction_id, asset, amount, wallet, role, usdt_value, price_source | Signed amounts. A balance is their sum |
-| `balance_differences` | account_id, asset, ledger_amount, binance_amount, difference, explanation, checked_at | |
+| `balance_differences` | account_id, asset, ledger_amount, binance_amount, difference, explanation, checked_at, since | |
 
 **Profit: can always be rebuilt from history**
 
@@ -452,17 +467,10 @@ Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored 
 | `buy_closes` | buy_id, fill_id, kind, quantity, cost_usdt, proceeds_usdt, fee_usdt, realised_pnl, closed_at | Links each sale to the buys it closed, including coins you sold by hand. Unique per buy and fill |
 | `audit_log` | occurred_at, actor, category, severity, event, related_ids, details | Can be added to, never edited or deleted |
 
-**Paper exchange: local database only**
-
-| Table | Main columns | Rule |
-|---|---|---|
-| `paper_balances` | asset, free, locked | The simulated exchange's own books |
-| `paper_orders` | client_order_id, symbol, side, type, quantity, price, stop_price, status | |
-
 Two rules keep the figures honest:
 
 - **Portfolio figures come only from the history tables.** The bot's tables add which strategy was responsible, matched by Binance's trade ID, so a bot trade is never counted twice.
-- **Simulated trades never enter the history tables.** On your computer, the bot's orders belong to a separate simulated account.
+- **Virtual and real money never meet.** Demo Trading and your real account are two accounts with separate histories, and no figure covers both.
 
 ## 11. Implementation plan
 
@@ -496,16 +504,18 @@ The look is a dark, compact trading terminal: one accent colour, digits that lin
 
 ### Phase 2: Binance connection and history
 
-**Builds:** key setup and permission checks, the read-only client with rate limiting, balances, open orders, every record type in section 8, gap tracking, statement import, and manual and scheduled sync.
+**Builds:** key setup and permission checks, the read-only client with rate limiting, balances, open orders, every record type in section 8, gap tracking, manual and scheduled sync, and starting again after a reset in Demo Trading.
 
 **Done when:**
-- For every coin, your history adds up to your real balance, or the difference is listed with a reason.
+- For every coin, your history adds up to your balance in Demo Trading, or the difference is listed with a reason.
 - Running the sync twice changes nothing.
 - An interrupted sync continues where it stopped.
-- A key that can trade or withdraw is refused.
-- In tests with two accounts, their histories never mix.
+- A key for your real account that can trade or withdraw is refused.
+- In tests with several accounts, their histories never mix.
 
-**From you:** a read-only key, which you enter in the app yourself. If there are gaps, one statement exported from Binance. I could not confirm that file's layout from Binance's documentation, so I need a real one to work from.
+**From you:** a key from Demo Trading, which you enter in the app yourself.
+
+The parts for your real account are built and tested against a stand-in for Binance. Checking them with the real one, and importing a statement, moved to Phase 5.
 
 ### Phase 3: Portfolio analytics
 
@@ -514,13 +524,13 @@ The look is a dark, compact trading terminal: one accent colour, digits that lin
 **Done when:**
 - The check in section 7 balances for every day of your history.
 - Hand-worked examples match exactly, including fees paid in BNB, converts, withdrawals and missing records.
-- You have compared the main figures with the Binance app.
+- You have compared the main figures with what Binance shows for Demo Trading.
 
 **From you:** that comparison.
 
-### Phase 4: Trading engine, paper only
+### Phase 4: Trading engine, in Demo Trading only
 
-**Builds:** the strategy interface and loader, position sizing, risk limits, strategy budgets, paper trading, order tracking, a record of each buy, stop-loss and take-profit, daily strategy results, the emergency stop, the audit log and the five bot pages. Tests use a stand-in strategy that returns a scripted list of signals.
+**Builds:** the strategy interface and loader, position sizing, risk limits, strategy budgets, orders in Demo Trading, fill notifications, reconciliation with Binance, order tracking, a record of each buy, stop-loss and take-profit, daily strategy results, the emergency stop, the audit log and the five bot pages. Tests use a stand-in strategy that returns a scripted list of signals.
 
 **Done when:**
 - Thousands of generated cases never break a limit or a strategy's budget.
@@ -528,21 +538,25 @@ The look is a dark, compact trading terminal: one accent colour, digits that lin
 - Each strategy's daily results add up to the results of its buys.
 - Every row of the "When something goes wrong" table has a passing test, including crashes just before and just after an order is sent.
 - One screen shows the signal, every risk check and the outcome for any order or rejection.
-- The bot runs unattended in paper mode for several days with no unexplained difference.
+- A full order cycle passes in Demo Trading: a buy, its stop-loss and take-profit, and a sale.
+- Tests prove that the local build cannot send an order to any other address.
+- The bot runs unattended in Demo Trading for several days with no unexplained difference.
 
-**From you:** your risk settings, your first strategy (as a file, or as rules for me to turn into one), and a few days with this computer left on for the unattended run.
+**From you:** a key from Demo Trading that may trade, your risk settings, your first strategy (as a file, or as rules for me to turn into one), and a few days with this computer left on for the unattended run.
 
 ### Phase 5: Live trading
 
-**Builds:** the live order module, fill notifications, reconciliation with Binance, the production build, server setup and backups.
+It starts with your real account on this computer, read-only. The bot does not trade there until its history is right.
+
+**Builds:** importing a statement if there are gaps, the live order module, the production build, server setup and backups.
 
 **Done when:**
-- The Phase 4 failure tests also pass for the live module, against a fake Binance server.
-- A full order cycle passes in Binance Demo Mode, Binance's own practice environment.
-- Tests prove that the local build cannot send an order.
+- For every coin in your real account, your history adds up to your balance, or the difference is listed with a reason. You have compared the main figures with the Binance app.
+- The Phase 4 failure tests also pass for the live module, against a stand-in for Binance.
+- Tests prove that the local build cannot send a real order.
 - A database backup has been restored successfully.
 
-**From you:** a server, a demo key, then the real trading key. You enter the keys and you press Start. I will not handle your real keys, or place or start real trades.
+**From you:** a read-only key for your real account. If there are gaps, one statement exported from Binance: I could not confirm that file's layout from Binance's documentation, so I need a real one to work from. Then a server, and the real trading key. You enter the keys and you press Start. I will not handle your real keys, or place or start real trades.
 
 ### Phase 6: Finish
 
@@ -563,17 +577,20 @@ The look is a dark, compact trading terminal: one accent colour, digits that lin
 ### Known limits
 
 - A stop-loss limits the planned loss, not the worst case. A sudden price drop can fill below it.
-- Paper trading cannot show how your own order would move the market, so live results will differ.
+- Results in Demo Trading are not a promise. Its prices are only similar to the real ones, so live results will differ.
+- Demo Trading is Binance's. If it is closed, or Binance ends it, practising needs a simulator of our own.
 - Risk levels and strategy rules are your decisions. The app enforces them but does not recommend any.
 
 ## 13. Sources
 
-Checked on 22 December 2026.
+Checked on 22 December 2026, and those about Demo Trading on 23 December 2026.
 
 - [Binance Spot REST API](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md): order IDs, unknown outcomes, trade history rules, request expiry
 - [Binance Spot API changelog](https://github.com/binance/binance-spot-api-docs/blob/master/CHANGELOG.md): signing change, removal of the old fill notifications
 - [API key types](https://github.com/binance/binance-spot-api-docs/blob/master/faqs/api_key_types.md): Ed25519 recommended, HMAC deprecated
-- [Demo Mode](https://github.com/binance/binance-spot-api-docs/blob/master/demo-mode/general-info.md)
+- [Demo Mode](https://github.com/binance/binance-spot-api-docs/blob/master/demo-mode/general-info.md): addresses, limits, prices that are similar but not equal
+- [Demo Mode changelog](https://github.com/binance/binance-spot-api-docs/blob/master/demo-mode/CHANGELOG.md): maintenance
+- [How to use Binance Demo Trading](https://www.binance.com/en/support/faq/detail/9be58f73e5e14338809e3b705b9687dd): API keys, resetting the virtual funds
 - [Error codes](https://github.com/binance/binance-spot-api-docs/blob/master/errors.md): 90-day order archive
 - [Binance's official Python SDK](https://github.com/binance/binance-connector-python): history limits for deposits, transfers, P2P, Pay, convert and rewards
 - [How to create API keys on Binance](https://www.binance.com/en/support/faq/detail/360002502072): trading requires IP restriction

@@ -26,7 +26,9 @@ test("signing in never leads to another site", async ({ page }) => {
       : route.fulfill({ status: 401, json: { detail: "Sign in to continue." } });
   });
   await page.route("/api/status", (route) =>
-    route.fulfill({ json: { environment: "paper", binance: "not connected" } }),
+    route.fulfill({
+      json: { environment: "paper", binance_account: "demo", binance: "not connected" },
+    }),
   );
 
   for (const [next, landing] of [

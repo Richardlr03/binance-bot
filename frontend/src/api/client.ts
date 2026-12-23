@@ -1,3 +1,5 @@
+import { isAway } from "../lib/presence";
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -14,6 +16,7 @@ export async function request<T>(method: Method, path: string, body?: unknown): 
   const headers = new Headers();
   if (body !== undefined) headers.set("Content-Type", "application/json");
   if (method !== "GET") headers.set("X-CSRF-Token", pageToken());
+  if (isAway()) headers.set("X-Away", "1");
 
   let response: Response;
   try {

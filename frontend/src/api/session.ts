@@ -33,3 +33,22 @@ export function signIn(form: SignInForm): Promise<Session> {
 export function signOut(): Promise<void> {
   return request("DELETE", "/api/session");
 }
+
+/** A browser that is signed in. */
+export interface SignedInBrowser {
+  id: number;
+  current: boolean;
+  created_at: string;
+  last_seen_at: string;
+  ip_address: string | null;
+  user_agent: string | null;
+}
+
+export const browsersQuery = queryOptions({
+  queryKey: ["browsers"],
+  queryFn: () => request<SignedInBrowser[]>("GET", "/api/sessions"),
+});
+
+export function signOutEverywhere(): Promise<void> {
+  return request("DELETE", "/api/sessions");
+}

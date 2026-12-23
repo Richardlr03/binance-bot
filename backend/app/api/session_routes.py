@@ -2,8 +2,7 @@
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, SecretStr
 
 from app.api.deps import (
@@ -14,6 +13,7 @@ from app.api.deps import (
     CurrentSettings,
     Now,
     require_sign_in,
+    too_many_attempts,
 )
 from app.core import accounts, sessions
 from app.core.sessions import NewSession
@@ -43,7 +43,7 @@ class ActiveSession(BaseModel):
     user_agent: str | None
 
 
-@public.post("/session", response_model=SessionInfo)
+@public.post("/session")
 def sign_in(
     body: SignInRequest,
     request: Request,
@@ -51,7 +51,7 @@ def sign_in(
     settings: CurrentSettings,
     database: CurrentDatabase,
     now: Now,
-) -> SessionInfo | JSONResponse:
+) -> SessionInfo:
     with database.begin() as db:
         result = accounts.sign_in(
             db,
@@ -71,8 +71,11 @@ def sign_in(
                 request.headers.get("user-agent"),
             )
     # The transaction is committed by now, so a failed attempt has been counted.
+    if result.locked_until is not None:
+        raise too_many_attempts(result.locked_until, now)
     if result.user is None:
-        return _refusal(result.locked_until, now)
+        # Does not say which part was wrong, because that would help someone guessing.
+        raise HTTPException(401, "The username, password or code is wrong.")
     _set_cookies(response, settings, new)
     return SessionInfo(username=result.user.username, expires_at=new.expires_at)
 
@@ -117,20 +120,6 @@ def sign_out_everywhere(
     with database.begin() as db:
         sessions.end_all(db, now, signed_in.username)
     _clear_cookies(response)
-
-
-def _refusal(locked_until: datetime | None, now: datetime) -> JSONResponse:
-    if locked_until is None:
-        # Does not say which part was wrong, because that would help someone guessing.
-        return JSONResponse({"detail": "The username, password or code is wrong."}, 401)
-    seconds = max(1, round((locked_until - now).total_seconds()))
-    minutes = -(-seconds // 60)
-    wait = "1 minute" if minutes == 1 else f"{minutes} minutes"
-    return JSONResponse(
-        {"detail": f"Too many wrong attempts. Try again in {wait}."},
-        429,
-        headers={"Retry-After": str(seconds)},
-    )
 
 
 def _set_cookies(response: Response, settings: Settings, new: NewSession) -> None:

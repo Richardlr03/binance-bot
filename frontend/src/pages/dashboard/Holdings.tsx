@@ -5,7 +5,13 @@ import { Change } from "../../ui/Amount";
 
 const NUMBER = "py-2 pl-6 text-right whitespace-nowrap";
 
-export function Holdings({ data }: { data: DashboardData | null }) {
+export function Holdings({
+  data,
+  isConnected,
+}: {
+  data: DashboardData | null;
+  isConnected: boolean;
+}) {
   const holdings = data?.holdings ?? [];
   return (
     <Pane aria-labelledby="holdings" className="grow">
@@ -20,7 +26,11 @@ export function Holdings({ data }: { data: DashboardData | null }) {
         ) : null}
       </div>
       {holdings.length === 0 ? (
-        <p className="border-t border-rule py-3 text-muted">There are no holdings to show yet.</p>
+        <p className="border-t border-rule py-3 text-muted">
+          {data === null && isConnected
+            ? "Your coins and their value appear here in the next phase."
+            : "There are no holdings to show yet."}
+        </p>
       ) : (
         <>
           <WideTable holdings={holdings} />

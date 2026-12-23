@@ -14,7 +14,8 @@ from app.core.accounts import _hasher as real_hasher
 from app.core.db import Database
 from app.core.models import AuditEntry, User, UserSession
 from app.core.settings import Settings
-from conftest import Clock, Person
+from conftest import Person
+from owner import Clock
 
 type Attempt = Callable[..., SignInResult]
 

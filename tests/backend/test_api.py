@@ -7,20 +7,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.api.deps import CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
+from app.api.deps import AWAY_HEADER, CSRF_COOKIE, CSRF_HEADER, SESSION_COOKIE
 from app.core.db import Database
 from app.core.models import AuditEntry, UserSession
 from app.core.settings import Settings
-from conftest import ORIGIN, Clock, Person
+from conftest import ORIGIN, Person
+from owner import Clock
 
 OPEN_TO_ANYONE = {("GET", "/api/health"), ("POST", "/api/session")}
-
-
-@pytest.fixture
-def signed_in(client: TestClient, person: Person, clock: Clock) -> TestClient:
-    assert client.post("/api/session", json=person.form(clock.now)).status_code == 200
-    client.headers[CSRF_HEADER] = client.cookies[CSRF_COOKIE]
-    return client
 
 
 def test_signing_in(client: TestClient, person: Person, clock: Clock) -> None:
@@ -31,6 +25,7 @@ def test_signing_in(client: TestClient, person: Person, clock: Clock) -> None:
     assert client.get("/api/session").json()["username"] == "tester"
     assert client.get("/api/status").json() == {
         "environment": "paper",
+        "binance_account": "real",
         "binance": "not connected",
     }
 
@@ -179,6 +174,18 @@ def test_an_unused_session_ends(signed_in: TestClient, clock: Clock) -> None:
         assert signed_in.get("/api/session").status_code == 200
     clock.advance(hours=12)
     assert signed_in.get("/api/session").status_code == 401
+
+
+def test_a_page_that_is_left_open_does_not_keep_the_session(
+    signed_in: TestClient, clock: Clock
+) -> None:
+    clock.advance(hours=6)
+    assert signed_in.get("/api/session").status_code == 200
+    for _ in range(11):
+        clock.advance(hours=1)
+        assert signed_in.get("/api/session", headers={AWAY_HEADER: "1"}).status_code == 200
+    clock.advance(hours=1)
+    assert signed_in.get("/api/session", headers={AWAY_HEADER: "1"}).status_code == 401
 
 
 def test_a_session_ends_after_a_week_even_when_used(signed_in: TestClient, clock: Clock) -> None:

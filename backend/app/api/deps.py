@@ -1,11 +1,12 @@
 """What every endpoint needs: settings, database, the time, and who is signed in."""
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request
 
-from app.core import sessions
+from app.core import accounts, sessions
 from app.core.clock import utc_now
 from app.core.db import Database
 from app.core.sessions import SignedIn
@@ -15,6 +16,8 @@ from app.core.settings import Settings
 SESSION_COOKIE = "__Host-session"
 CSRF_COOKIE = "__Host-csrf"
 CSRF_HEADER = "X-CSRF-Token"
+# On what a page asks by itself while nobody is using it.
+AWAY_HEADER = "X-Away"
 
 READ_ONLY = {"GET", "HEAD"}
 
@@ -52,7 +55,9 @@ def require_sign_in(
     signed_in = None
     if token:
         with database.begin() as db:
-            signed_in = sessions.find(db, settings, now, token)
+            signed_in = sessions.find(
+                db, settings, now, token, in_use=AWAY_HEADER not in request.headers
+            )
     if signed_in is None:
         raise HTTPException(401, "Sign in to continue.")
     if request.method not in READ_ONLY and not signed_in.csrf_matches(
@@ -63,3 +68,36 @@ def require_sign_in(
 
 
 CurrentSession = Annotated[SignedIn, Depends(require_sign_in)]
+
+
+def get_code_check(
+    signed_in: CurrentSession, settings: CurrentSettings, database: CurrentDatabase, now: Now
+) -> Callable[[str], None]:
+    """For changes that ask for the authenticator code again, such as connecting a key."""
+
+    def confirm(code: str) -> None:
+        with database.begin() as db:
+            result = accounts.confirm_code(db, settings, now, signed_in.user_id, code)
+            if result.right:
+                sessions.note_confirmation(db, now, signed_in)
+        # The transaction is committed by now, so a wrong attempt has been counted.
+        if result.locked_until is not None:
+            raise too_many_attempts(result.locked_until, now)
+        if not result.right:
+            raise HTTPException(
+                403, "That code is wrong or was used already. Wait for the next one, then try it."
+            )
+
+    return confirm
+
+
+ConfirmCode = Annotated[Callable[[str], None], Depends(get_code_check)]
+
+
+def too_many_attempts(locked_until: datetime, now: datetime) -> HTTPException:
+    seconds = max(1, round((locked_until - now).total_seconds()))
+    minutes = -(-seconds // 60)
+    wait = "1 minute" if minutes == 1 else f"{minutes} minutes"
+    return HTTPException(
+        429, f"Too many wrong attempts. Try again in {wait}.", {"Retry-After": str(seconds)}
+    )

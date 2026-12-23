@@ -1,8 +1,8 @@
 import { Link, type LinkProps } from "@tanstack/react-router";
 import { Menu, X } from "lucide-react";
 import { createContext, type ReactNode, useContext, useRef } from "react";
-import type { Environment } from "../api/status";
 import { Button } from "../ui/Button";
+import { MODES, type Mode } from "./mode";
 
 interface Place {
   to: NonNullable<LinkProps["to"]>;
@@ -32,36 +32,26 @@ const PLACES: { group: string; places: Place[] }[] = [
   { group: "The app", places: [{ to: "/settings", name: "Settings" }] },
 ];
 
-const ENVIRONMENTS = {
-  paper: { name: "Paper trading", meaning: "The bot's orders are simulated.", colour: "text-ink" },
-  live: { name: "Live trading", meaning: "The bot's orders are real.", colour: "text-attention" },
-};
-
 interface FrameProps {
   username: string;
-  environment: Environment;
+  mode: Mode;
   onSignOut: () => void;
   children: ReactNode;
 }
 
 const OpenMenu = createContext<() => void>(() => undefined);
-const CurrentEnvironment = createContext<Environment>("paper");
+const CurrentMode = createContext<Mode>("demo");
 
 /** The navigation around every page. On a phone it moves into a menu. */
-export function Frame({ username, environment, onSignOut, children }: FrameProps) {
+export function Frame({ username, mode, onSignOut, children }: FrameProps) {
   const menu = useRef<HTMLDialogElement>(null);
   const close = () => menu.current?.close();
   const contents = (
-    <Contents
-      username={username}
-      environment={environment}
-      onSignOut={onSignOut}
-      onNavigate={close}
-    />
+    <Contents username={username} mode={mode} onSignOut={onSignOut} onNavigate={close} />
   );
   return (
     <OpenMenu value={() => menu.current?.showModal()}>
-      <CurrentEnvironment value={environment}>
+      <CurrentMode value={mode}>
         <div className="grid min-h-dvh bg-rule lg:grid-cols-[13.5rem_minmax(0,1fr)] lg:gap-px">
           <div className="sticky top-0 hidden h-dvh overflow-y-auto bg-ground lg:block">
             {contents}
@@ -79,18 +69,18 @@ export function Frame({ username, environment, onSignOut, children }: FrameProps
           </Button>
           {contents}
         </dialog>
-      </CurrentEnvironment>
+      </CurrentMode>
     </OpenMenu>
   );
 }
 
 function Contents({
   username,
-  environment,
+  mode,
   onSignOut,
   onNavigate,
 }: Omit<FrameProps, "children"> & { onNavigate: () => void }) {
-  const { name, meaning, colour } = ENVIRONMENTS[environment];
+  const { name, meaning, colour } = MODES[mode];
   return (
     <div className="flex min-h-full flex-col px-2.5 pt-4 pb-3">
       <p className="px-2.5 pb-4 font-semibold">Binance bot</p>
@@ -137,7 +127,7 @@ export function Page({
   children: ReactNode;
 }) {
   const openMenu = useContext(OpenMenu);
-  const environment = useContext(CurrentEnvironment);
+  const mode = useContext(CurrentMode);
   return (
     <>
       <header className="flex min-h-13 items-center gap-3 bg-pane px-4 lg:px-6">
@@ -147,9 +137,7 @@ export function Page({
         <h1 className="text-title font-semibold">{title}</h1>
         <div className="ml-auto text-right text-small text-muted">
           {note}
-          <span className={`block lg:hidden ${ENVIRONMENTS[environment].colour}`}>
-            {ENVIRONMENTS[environment].name}
-          </span>
+          <span className={`block ${MODES[mode].colour}`}>{MODES[mode].name}</span>
         </div>
       </header>
       {children}

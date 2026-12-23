@@ -19,9 +19,9 @@ function Preview() {
       <p className="sticky top-0 z-10 bg-attention px-4 py-1.5 text-center font-semibold text-ground">
         Example figures, made up to show the design. This is not your account.
       </p>
-      <Frame username="example" environment="paper" onSignOut={() => undefined}>
+      <Frame username="example" mode="demo" onSignOut={() => undefined}>
         <Page title="Dashboard">
-          <DashboardView data={example} />
+          <DashboardView data={example} isConnected />
         </Page>
       </Frame>
     </>

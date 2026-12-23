@@ -1,20 +1,25 @@
-import type { QueryClient } from "@tanstack/react-query";
-import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import type { FetchQueryOptions, QueryClient } from "@tanstack/react-query";
+import { useSuspenseQuery } from "@tanstack/react-query";
 import {
   createRootRouteWithContext,
   createRoute,
   createRouter,
   Outlet,
   redirect,
-  useRouter,
 } from "@tanstack/react-router";
-import { sessionQuery, signOut } from "./api/session";
+import { connectionQuery, problemsQuery, syncQuery } from "./api/binance";
+import { portfolioQuery } from "./api/portfolio";
+import { browsersQuery, sessionQuery, signOut } from "./api/session";
 import { statusQuery } from "./api/status";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
 import { NotBuiltPage } from "./pages/NotBuiltPage";
 import { ProblemPage } from "./pages/ProblemPage";
+import { PortfolioPage } from "./pages/portfolio/PortfolioPage";
 import { SignInPage } from "./pages/SignInPage";
+import { SettingsPage } from "./pages/settings/SettingsPage";
 import { Frame } from "./shell/Frame";
+import { modeOf } from "./shell/mode";
+import { useSignOut } from "./shell/useSignOut";
 
 const root = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: Outlet,
@@ -60,21 +65,11 @@ const signedIn = createRoute({
 function SignedInFrame() {
   const { data: session } = useSuspenseQuery(sessionQuery);
   const { data: status } = useSuspenseQuery(statusQuery);
-  const queryClient = useQueryClient();
-  const router = useRouter();
-  const leave = useMutation({
-    mutationFn: signOut,
-    onSuccess: async () => {
-      // Nothing about the account stays in memory after signing out.
-      queryClient.clear();
-      queryClient.setQueryData(sessionQuery.queryKey, null);
-      await router.navigate({ to: "/sign-in" });
-    },
-  });
+  const leave = useSignOut(signOut);
   return (
     <Frame
       username={session?.username ?? ""}
-      environment={status.environment}
+      mode={modeOf(status)}
       onSignOut={() => leave.mutate()}
     >
       <Outlet />
@@ -82,8 +77,20 @@ function SignedInFrame() {
   );
 }
 
-const page = <Path extends string>(path: Path, component: () => React.ReactNode) =>
-  createRoute({ getParentRoute: () => signedIn, path, component });
+/** `needs` is what the page asks the server for before it opens. */
+const page = <Path extends string>(
+  path: Path,
+  component: () => React.ReactNode,
+  // biome-ignore lint/suspicious/noExplicitAny: every question has an answer of its own type.
+  needs: FetchQueryOptions<any, any, any, any>[] = [],
+) =>
+  createRoute({
+    getParentRoute: () => signedIn,
+    path,
+    component,
+    loader: ({ context }) =>
+      Promise.all(needs.map((query) => context.queryClient.ensureQueryData(query))),
+  });
 const later = <Path extends string>(path: Path, title: string) =>
   page(path, () => <NotBuiltPage title={title} />);
 
@@ -91,7 +98,7 @@ const routeTree = root.addChildren([
   signInRoute,
   signedIn.addChildren([
     page("/", DashboardPage),
-    later("/portfolio", "Portfolio"),
+    page("/portfolio", PortfolioPage, [portfolioQuery, connectionQuery, syncQuery]),
     later("/analytics", "Analytics"),
     later("/transactions", "Transaction history"),
     later("/bot", "Trading bot"),
@@ -99,7 +106,7 @@ const routeTree = root.addChildren([
     later("/positions", "Open positions"),
     later("/orders", "Order history"),
     later("/risk", "Risk management"),
-    later("/settings", "Settings"),
+    page("/settings", SettingsPage, [connectionQuery, syncQuery, problemsQuery, browsersQuery]),
   ]),
 ]);
 

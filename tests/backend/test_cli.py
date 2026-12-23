@@ -1,8 +1,12 @@
 """The commands typed by hand: preparing the database and looking after the account."""
 
+import signal
 import sys
+import traceback
 from collections.abc import Callable, Iterator
+from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic import SecretStr
@@ -14,8 +18,10 @@ from app.core.clock import utc_now
 from app.core.db import Database, make_engine
 from app.core.migrate import set_up_database
 from app.core.models import AuditEntry, User
-from app.core.settings import Settings
-from conftest import NewDatabase, Person
+from app.core.settings import Settings, WorkerSettings
+from app.portfolio.worker import Worker
+from conftest import NewDatabase, Only, Person
+from owner import Clock, Owner
 
 type Run = Callable[..., str]
 
@@ -158,6 +164,7 @@ def test_database_that_is_not_running(settings: Settings, monkeypatch: pytest.Mo
         _env_file=None,
         database_url=SecretStr(address),
         secret_key=settings.secret_key,
+        sealing_public_key=settings.sealing_public_key,
     )
     monkeypatch.setattr(cli, "load_settings", lambda: unreachable)
     monkeypatch.setattr(sys, "argv", ["bot", "end-sessions"])
@@ -166,19 +173,75 @@ def test_database_that_is_not_running(settings: Settings, monkeypatch: pytest.Mo
     assert stopped.value.code == "Cannot reach the database. Start it with: pnpm db:up"
 
 
-def test_new_env_never_replaces_an_existing_file(
+def test_new_env_makes_what_is_missing_and_shows_no_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    file = tmp_path / ".env"
-    monkeypatch.setattr(cli, "LOCAL_ENV_FILE", file)
+    env_file, worker_file = tmp_path / ".env", tmp_path / ".env.worker"
+    monkeypatch.setattr(cli, "LOCAL_ENV_FILE", env_file)
+    monkeypatch.setattr(cli, "WORKER_ENV_FILE", worker_file)
+    monkeypatch.setattr(sys, "argv", ["bot", "new-env"])
 
-    cli.new_env()
-    first = file.read_text(encoding="utf-8")
-    cli.new_env()
-    assert file.read_text(encoding="utf-8") == first
-    assert "Nothing was changed" in capsys.readouterr().out
+    cli.main()
+    first = capsys.readouterr().out
+    assert first == f"Wrote {env_file}\nWrote {worker_file}\n"
+    cli.main()
+    assert capsys.readouterr().out == "The local passwords are in place.\n"
 
-    made = Settings(_env_file=file)
-    assert made.environment == "paper"
-    assert made.database_url.get_secret_value().endswith("@127.0.0.1:5433/bot_paper")
-    assert made.secret_key.get_secret_value() not in capsys.readouterr().out
+    made = WorkerSettings(_env_file=(env_file, worker_file))
+    for secret in (made.secret_key, made.sealing_private_key):
+        assert secret.get_secret_value() not in first
+
+
+def test_a_missing_setting_is_named_and_the_others_are_not_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Like a file made before this app could connect to Binance."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("BOT_DATABASE_URL=not-shown\nBOT_SECRET_KEY=not-shown\n")
+    monkeypatch.setitem(cast(dict[str, object], Settings.model_config), "env_file", env_file)
+    monkeypatch.setattr(sys, "argv", ["bot", "create-account"])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == (
+        "Missing or wrong in the settings: BOT_SEALING_PUBLIC_KEY. "
+        "This command adds what is missing: uv run bot new-env"
+    )
+    shown = "".join(traceback.format_exception(stopped.value))
+    assert "not-shown" not in shown
+
+
+def test_an_empty_history_cannot_be_worked_out_again(run: Run) -> None:
+    with pytest.raises(SystemExit, match=r"There is no history yet\."):
+        run("rebuild-history")
+
+
+def test_working_the_history_out_again(run: Run, owner: Owner, clock: Clock, only: Only) -> None:
+    only("deposits")
+    me = owner.open_account(1)
+    me.deposit("BTC", "1", clock.now - timedelta(days=3))
+    me.deposit("ETH", "2", clock.now - timedelta(days=2))
+    owner.connect(me)
+    before = owner.history()
+    assert run("rebuild-history") == "Worked out your history again from 2 records.\n"
+    owner.assert_adds_up(me)
+    after = owner.history()
+    assert after["raw_records"] == before["raw_records"]
+    # New numbers, because every entry was made again.
+    assert len(after["ledger_entries"]) == 2
+    assert after["ledger_entries"] != before["ledger_entries"]
+
+
+def test_the_sync_program_runs_until_it_is_stopped(
+    run: Run, worker_settings: WorkerSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handlers: dict[int, Callable[..., None]] = {}
+    monkeypatch.setattr("signal.signal", lambda number, handler: handlers.update({number: handler}))
+    monkeypatch.setattr(cli, "load_worker_settings", lambda: worker_settings)
+
+    def one_look(worker: Worker) -> None:
+        # What Ctrl+C does.
+        handlers[signal.SIGINT]()
+
+    monkeypatch.setattr(Worker, "do_what_is_due", one_look)
+    assert "The sync program is running, for your real account." in run("sync")
+    assert set(handlers) == {signal.SIGINT, signal.SIGTERM}

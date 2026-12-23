@@ -10,7 +10,12 @@ export default defineConfig({
   // The tests share one account, and each sign-in needs a code that was not used before.
   workers: 1,
   reporter: "list",
-  use: { baseURL: "http://localhost:4173", screenshot: "only-on-failure" },
+  use: {
+    baseURL: "http://localhost:4173",
+    screenshot: "only-on-failure",
+    // Otherwise a test that cannot go on waits until its whole time is over.
+    actionTimeout: 15_000,
+  },
   projects: [
     { name: "desktop", use: { ...chrome, viewport: { width: 1440, height: 900 } } },
     { name: "phone", use: { ...devices["Pixel 7"], ...chrome } },

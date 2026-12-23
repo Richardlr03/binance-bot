@@ -42,6 +42,12 @@ class SignInResult:
     locked_until: datetime | None = None
 
 
+@dataclass(frozen=True)
+class CodeCheck:
+    right: bool
+    locked_until: datetime | None = None
+
+
 def check_new_password(password: str, username: str) -> None:
     if len(password) < MIN_PASSWORD_LENGTH:
         raise AccountError(f"Use at least {MIN_PASSWORD_LENGTH} characters.")
@@ -123,18 +129,32 @@ def sign_in(
     password_ok = _password_matches(user.password_hash, password)
     step = _matching_step(settings, user, now, code)
     if not password_ok or step is None:
-        user.failed_logins += 1
-        user.locked_until = _lock_after(user.failed_logins, now)
         wrong = "code" if password_ok else "password"
-        _record_failure(db, now, f"Sign-in failed: wrong {wrong}", failed_logins=user.failed_logins)
+        _count_failure(db, user, now, f"Sign-in failed: wrong {wrong}")
         return SignInResult(locked_until=user.locked_until)
 
-    user.failed_logins = 0
-    user.locked_until = None
-    user.totp_last_step = step
+    _accept_code(user, step)
     if _hasher.check_needs_rehash(user.password_hash):
         user.password_hash = _hash(password)
     return SignInResult(user=user)
+
+
+def confirm_code(
+    db: Session, settings: Settings, now: datetime, user_id: int, code: str
+) -> CodeCheck:
+    """For changes that need more than being signed in. The caller must commit, also on failure.
+
+    Wrong codes count towards the same lock as sign-in, so nobody can keep guessing here instead.
+    """
+    user = db.scalars(select(User).where(User.id == user_id).with_for_update()).one()
+    if user.locked_until is not None and user.locked_until > now:
+        return CodeCheck(right=False, locked_until=user.locked_until)
+    step = _matching_step(settings, user, now, code)
+    if step is None:
+        _count_failure(db, user, now, "A protected change was refused: wrong code")
+        return CodeCheck(right=False, locked_until=user.locked_until)
+    _accept_code(user, step)
+    return CodeCheck(right=True)
 
 
 def new_totp_secret() -> str:
@@ -163,6 +183,18 @@ def _find_step(totp_secret: str, now: datetime, code: str) -> int | None:
         if hmac.compare_digest(totp.at(step * CODE_SECONDS).encode(), typed.encode()):
             return step
     return None
+
+
+def _accept_code(user: User, step: int) -> None:
+    user.failed_logins = 0
+    user.locked_until = None
+    user.totp_last_step = step
+
+
+def _count_failure(db: Session, user: User, now: datetime, event: str) -> None:
+    user.failed_logins += 1
+    user.locked_until = _lock_after(user.failed_logins, now)
+    _record_failure(db, now, event, failed_logins=user.failed_logins)
 
 
 def _lock_after(failures: int, now: datetime) -> datetime | None:

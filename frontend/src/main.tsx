@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError } from "./api/client";
 import { sessionQuery } from "./api/session";
+import { watchForUse } from "./lib/presence";
 import { makeRouter } from "./router";
 import "./styles.css";
 
@@ -26,6 +27,7 @@ const queryClient = new QueryClient({
   },
 });
 const router = makeRouter(queryClient);
+watchForUse(window);
 
 const container = document.getElementById("root");
 if (container) {

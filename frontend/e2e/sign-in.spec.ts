@@ -1,5 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
-import { account, code } from "./account";
+import { expect, test } from "@playwright/test";
+import { code, openMenuOnPhone, setTo, sidewaysOverflow, signIn } from "./account";
 
 const PAGES = [
   ["Dashboard", "/"],
@@ -14,24 +14,11 @@ const PAGES = [
   ["Settings", "/settings"],
 ] as const;
 
-async function signIn(page: Page, typedCode: string) {
-  await page.getByLabel("Username").fill(account.username);
-  await page.getByLabel("Password").fill(account.password);
-  await page.getByLabel("Code from your authenticator app").fill(typedCode);
-  await page.getByRole("button", { name: "Sign in" }).click();
-}
-
-async function openMenuOnPhone(page: Page) {
-  const button = page.getByRole("button", { name: "Menu", exact: true });
-  if (await button.isVisible()) await button.click();
-}
-
-test("signing in, opening every page and signing out", async ({ page, context }, info) => {
+test("signing in, opening every page and signing out", async ({ page, context, request }) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(String(error)));
-  // Each code works once. The phone runs second, maybe within the same 30 seconds, so it uses the
-  // next code. Both stay valid if the clock moves on to the next code during the test.
-  const fresh = code(info.project.name === "desktop" ? 0 : 1);
+  await setTo(request, "demo");
+  const fresh = await code(request);
 
   await test.step("a page asks for a sign-in first", async () => {
     await page.goto("/orders");
@@ -63,10 +50,11 @@ test("signing in, opening every page and signing out", async ({ page, context },
   for (const [name, path] of PAGES) {
     await test.step(`${name} opens and fits the screen`, async () => {
       await openMenuOnPhone(page);
-      await page.getByRole("link", { name, exact: true }).click();
+      await page.getByRole("navigation").getByRole("link", { name, exact: true }).click();
       await expect(page).toHaveURL(path);
       await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
-      await expect(page.getByText("Paper trading").filter({ visible: true })).toBeVisible();
+      const mode = page.getByRole("main").getByText("Demo Trading", { exact: true });
+      await expect(mode).toBeVisible();
       expect(await sidewaysOverflow(page)).toBe(0);
     });
   }
@@ -87,7 +75,3 @@ test("signing in, opening every page and signing out", async ({ page, context },
 
   expect(problems).toEqual([]);
 });
-
-function sidewaysOverflow(page: Page): Promise<number> {
-  return page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-}
