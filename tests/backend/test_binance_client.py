@@ -160,10 +160,8 @@ def test_a_classic_key_signs_like_the_example_in_binances_documentation() -> Non
         "symbol=LTCBTC&side=BUY&type=LIMIT&timeInForce=GTC&quantity=1&price=0.1"
         "&recvWindow=5000&timestamp=1499827319559"
     )
-    signature = hmac_key(SecretStr("key"), SecretStr(secret)).sign(text)
-    assert (
-        signature == "c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71"
-    )  # pragma: allowlist secret
+    signature = "c8db56825ae71d6d79447849e617115f4a920fa2acdcab2b053c4b2838bd6b71"  # pragma: allowlist secret  # noqa: E501
+    assert hmac_key(SecretStr("key"), SecretStr(secret)).sign(text) == signature
 
 
 def test_a_modern_key_signs_what_its_public_half_can_check() -> None:
