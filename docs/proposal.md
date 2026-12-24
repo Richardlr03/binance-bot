@@ -69,7 +69,7 @@ Tell me if any of these is wrong. Otherwise I will build on them.
 |---|---|---|
 | 1 | Your account is on Binance.com, and Demo Trading is offered in your country | Binance.US has a separate API, which would change Phase 2. Without Demo Trading, the bot needs a simulator of our own in Phase 4 |
 | 2 | In your account's P&L, coins sold are matched to your oldest purchase first (FIFO) | Average cost is possible, but realised P&L would show different figures |
-| 3 | Coins sent in from outside Binance cost their market price on arrival, because Binance does not know what you paid | You will be able to correct the cost of any deposit by hand |
+| 3 | Coins sent in from outside Binance cost their market price on arrival, because Binance does not know what you paid | You will be able to correct the cost of any deposit by hand, from Phase 5 on. Demo Trading has no deposits |
 | 4 | A trading day starts at 00:00 UTC, which is 10:00 in Sydney (11:00 during daylight saving) | Daily P&L and the daily loss limit can use another time |
 | 5 | Portfolio value covers Spot, Funding and Simple Earn. In Demo Trading it is only Spot, because the others do not exist there | Results from Margin, Futures or other products are not included. Transfers to them are shown as leaving the portfolio |
 | 6 | The bot may trade any Spot pair, with all limits measured in USDT | Restricting it to USDT pairs would make Phase 4 simpler |
@@ -316,7 +316,9 @@ Every Binance record becomes signed entries in a ledger, such as −100 USDT and
 | Rewards | Earn interest and airdrops, at their value on arrival, shown separately |
 | Overall return | Total P&L ÷ total put in |
 | Growth chart and maximum drawdown | Time-weighted, so deposits and withdrawals do not look like gains or losses |
-| Win rate, average win and loss, profit factor, holding time | Based on closed trades. For your account, a trade is one sale matched to its cost. For a strategy, it is one buy, from opening to closing |
+| Win rate, average win and loss, profit factor, holding time | Based on closed trades. For your account, a trade is one sell order or convert, matched to the cost of what it sold. For a strategy, it is one buy, from opening to closing |
+| Trades and traded volume | Orders that were filled at least in part, and converts |
+| Fees paid | Trading fees at their value in USDT. Withdrawal fees have a line of their own |
 
 One check ties everything together, and must balance for every day of your history:
 
@@ -327,6 +329,8 @@ portfolio value − net invested
 ```
 
 A withdrawal is not a sale. Any gain on withdrawn coins has its own line and never counts as trading profit.
+
+[Decision 6](decisions/0006-profit.md) has every rule in detail, such as which price counts and what happens when a record is missing.
 
 **Account and strategy results will differ, and both are right.** Say you hold 1 BTC bought at 20,000. A strategy buys 0.1 BTC at 90,000 and sells it at 95,000. The strategy made 500. Your account's realised P&L rises by 7,500, because the oldest coins count as sold first. The app labels the two separately. When a strategy sells coins you already held, the result belongs to your account, not to the strategy.
 
@@ -400,7 +404,7 @@ There is no switch for any of this in the app. Every page says what it shows: De
 
 ## 10. Database schema
 
-Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored in UTC. Rows that belong to one account carry its `account_id`. Detail tables, such as `snapshot_assets`, get it from their parent row.
+Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored in UTC. Rows that belong to one account carry its `account_id`. Detail tables, such as `ledger_entries`, get it from their parent row.
 
 **Access and environment**
 
@@ -418,7 +422,9 @@ Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored 
 | `binance_credentials` | account_kind, account_id, key_type, api_key_last4, sealed_key, permissions, status, status_reason, checked_at | One for each kind. Encrypted. Deleted on disconnect |
 | `balances` | account_id, wallet, asset, free, locked, as_of | |
 | `trading_pairs` | symbol, base_asset, quote_asset, status, filters, updated_at | Shared by all accounts |
-| `candles` | symbol, interval, open_time, open, high, low, close, volume | Unique per symbol, interval and open_time |
+| `prices` | account_kind, asset, at, usdt, pairs | What a coin was worth at a full minute or at the end of a day. Never changes. `pairs` says where the price comes from. Demo Trading has prices of its own |
+| `current_prices` | account_kind, asset, usdt, at | Replaced every few seconds |
+| `candles` | symbol, interval, open_time, open, high, low, close, volume | Phase 4, for the strategies. Unique per symbol, interval and open_time |
 
 **History: what Binance returned, and what is worked out from it**
 
@@ -427,18 +433,20 @@ Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored 
 | `sync_jobs` | account_id, stream, trigger, status, attempts, progress, started_at, finished_at, error | |
 | `sync_coverage` | account_id, stream, scope, from_time, to_time, status, reason | Drives the gap display |
 | `raw_records` | account_id, stream, binance_id, payload, origin, fetched_at | Unique per account, stream and binance_id. Never changed |
-| `transactions` | account_id, raw_record_id, type, symbol, occurred_at, origin, note | |
+| `transactions` | account_id, raw_record_id, type, symbol, order_id, occurred_at, origin, note, duplicate_of | |
 | `ledger_entries` | transaction_id, asset, amount, wallet, role, usdt_value, price_source | Signed amounts. A balance is their sum |
 | `balance_differences` | account_id, asset, ledger_amount, binance_amount, difference, explanation, checked_at, since | |
 
-**Profit: can always be rebuilt from history**
+**Profit: worked out again from the history after every sync**
 
 | Table | Main columns | Rule |
 |---|---|---|
-| `lots` | account_id, asset, source_entry_id, acquired_at, quantity, remaining, unit_cost_usdt | |
-| `lot_disposals` | lot_id, ledger_entry_id, kind, quantity, proceeds_usdt, cost_usdt, fee_usdt, realised_pnl, held_seconds | |
-| `portfolio_snapshots` | account_id, taken_at, period, total_value, available, net_invested, realised_pnl, unrealised_pnl, rewards, fees, return_index, complete | `complete` is false when a gap affects the figures |
-| `snapshot_assets` | snapshot_id, asset, quantity, price, value | |
+| `figures` | account_id, wanted, done, as_of, worked_out_at, prices_done, prices_total, error | One row per account. The figures are up to date when `wanted` and `done` are equal |
+| `lots` | account_id, number, asset, transaction_id, acquired_at, quantity, cost_usdt, remaining | |
+| `lot_disposals` | account_id, number, lot_number, transaction_id, kind, asset, symbol, order_id, occurred_at, quantity, proceeds_usdt, fee_usdt, cost_usdt, realised_pnl, held_seconds | Without a `lot_number`, no record says where the coins came from |
+| `portfolio_snapshots` | account_id, day, value, put_in, taken_out, realised, unrealised, rewards, withdrawn_gains, withdrawal_fees, trading_fees, trades, growth_index, complete | One row per day. `complete` is false when a gap affects the figures |
+| `snapshot_assets` | account_id, day, asset, quantity, price, value, cost | |
+| `figure_gaps` | account_id, kind, asset, from_day, to_day, quantity | What is missing, and which days it affects |
 
 **Strategies and bot**
 
@@ -524,7 +532,7 @@ The parts for your real account are built and tested against a stand-in for Bina
 **Done when:**
 - The check in section 7 balances for every day of your history.
 - Hand-worked examples match exactly, including fees paid in BNB, converts, withdrawals and missing records.
-- You have compared the main figures with what Binance shows for Demo Trading.
+- You have compared the main figures with what Binance shows for Demo Trading. Binance shows the average cost of a coin and this app the cost of the oldest coins, so cost and unrealised P&L can differ.
 
 **From you:** that comparison.
 
@@ -548,7 +556,7 @@ The parts for your real account are built and tested against a stand-in for Bina
 
 It starts with your real account on this computer, read-only. The bot does not trade there until its history is right.
 
-**Builds:** importing a statement if there are gaps, the live order module, the production build, server setup and backups.
+**Builds:** importing a statement if there are gaps, correcting the cost of a deposit by hand, the live order module, the production build, server setup and backups.
 
 **Done when:**
 - For every coin in your real account, your history adds up to your balance, or the difference is listed with a reason. You have compared the main figures with the Binance app.
@@ -583,7 +591,7 @@ It starts with your real account on this computer, read-only. The bot does not t
 
 ## 13. Sources
 
-Checked on 22 December 2026, and those about Demo Trading on 23 December 2026.
+Checked on 22 December 2026, those about Demo Trading on 23 December 2026, and those about profit on 24 December 2026.
 
 - [Binance Spot REST API](https://github.com/binance/binance-spot-api-docs/blob/master/rest-api.md): order IDs, unknown outcomes, trade history rules, request expiry
 - [Binance Spot API changelog](https://github.com/binance/binance-spot-api-docs/blob/master/CHANGELOG.md): signing change, removal of the old fill notifications
@@ -592,6 +600,8 @@ Checked on 22 December 2026, and those about Demo Trading on 23 December 2026.
 - [Demo Mode changelog](https://github.com/binance/binance-spot-api-docs/blob/master/demo-mode/CHANGELOG.md): maintenance
 - [How to use Binance Demo Trading](https://www.binance.com/en/support/faq/detail/9be58f73e5e14338809e3b705b9687dd): API keys, resetting the virtual funds
 - [Error codes](https://github.com/binance/binance-spot-api-docs/blob/master/errors.md): 90-day order archive
+- [Average cost in the Binance wallet](https://www.binance.com/en/support/faq/detail/5ead600338e1407fafce45c17ee97319): changes with every purchase
+- [Token P&L on Binance Spot](https://www.binance.com/en/support/faq/detail/178e5c736a0c42529ac1ea2e89b0dc88): how Binance works out its own profit figures
 - [Binance's official Python SDK](https://github.com/binance/binance-connector-python): history limits for deposits, transfers, P2P, Pay, convert and rewards
 - [How to create API keys on Binance](https://www.binance.com/en/support/faq/detail/360002502072): trading requires IP restriction
 - [Binance developer forum on error 451](https://dev.binance.vision/t/api-error-451-unavailable-for-legal-reasons/13828): refused locations

@@ -92,7 +92,7 @@ def gaps(db: Session, account_id: int) -> list[Gap]:
     rows = db.scalars(
         select(SyncCoverage)
         .where(SyncCoverage.account_id == account_id, SyncCoverage.status == "unavailable")
-        .order_by(SyncCoverage.to_time.desc(), SyncCoverage.scope)
+        .order_by(SyncCoverage.to_time.desc(), SyncCoverage.stream, SyncCoverage.scope)
     )
     # Several lists can miss the same period for the same reason. That is one gap.
     grouped: dict[tuple[str, str, bool], list[SyncCoverage]] = {}
@@ -123,7 +123,12 @@ def open_records(db: Session, account_id: int) -> list[OpenRecord]:
             SyncCoverage.account_id == account_id,
             SyncCoverage.status.in_(("waiting", "not understood")),
         )
-        .order_by(SyncCoverage.status, SyncCoverage.from_time.desc())
+        .order_by(
+            SyncCoverage.status,
+            SyncCoverage.from_time.desc(),
+            SyncCoverage.stream,
+            SyncCoverage.binance_id,
+        )
     )
     return [
         OpenRecord(

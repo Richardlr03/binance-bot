@@ -1,28 +1,11 @@
 // The filled Dashboard, using the example figures of the design preview.
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { expectToFit, readSum } from "./figures";
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/design-preview.html");
   await expect(page.getByRole("slider")).toBeVisible();
 });
-
-/** Reads the figures of the statement in whole cents, so that adding them is exact. */
-async function statement(page: Page) {
-  const pane = page.getByRole("region", { name: "How it adds up" });
-  const cents = async (name: string) => {
-    const row = pane.locator("div", { has: page.getByText(name, { exact: true }) }).last();
-    const text = await row.getByRole("definition").innerText();
-    return Number(text.replace("\u2212", "-").replace(/[+,.]/g, ""));
-  };
-  return {
-    parts:
-      (await cents("Net invested")) +
-      (await cents("Realised P&L")) +
-      (await cents("Unrealised P&L")) +
-      (await cents("Rewards")),
-    total: await cents("Portfolio value"),
-  };
-}
 
 test("the statement adds up on every day the chart can show", async ({ page }) => {
   const slider = page.getByRole("slider");
@@ -35,7 +18,7 @@ test("the statement adds up on every day the chart can show", async ({ page }) =
     "Home",
   ]) {
     await page.keyboard.press(key);
-    const { parts, total } = await statement(page);
+    const { parts, total } = await readSum(page.getByRole("region", { name: "How it adds up" }));
     expect(parts).toBe(total);
     seen.add(total);
   }
@@ -78,11 +61,5 @@ test("the table never cuts off a figure", async ({ page }) => {
 });
 
 test("fits narrow screens without scrolling sideways", async ({ page }) => {
-  for (const width of [320, 360, 768, 1024, 1280, 1920]) {
-    await page.setViewportSize({ width, height: 800 });
-    const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth - window.innerWidth,
-    );
-    expect(overflow, `at ${width} pixels wide`).toBe(0);
-  }
+  await expectToFit(page);
 });

@@ -28,6 +28,7 @@ class RequestRefused(BinanceProblem):
 
     def __init__(self, code: int | str, message: str) -> None:
         super().__init__(f"Binance refused a request: {message} (code {code})")
+        self.code = code
 
 
 class UnexpectedAnswer(BinanceProblem):

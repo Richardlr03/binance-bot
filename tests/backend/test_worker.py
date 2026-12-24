@@ -4,6 +4,7 @@ import threading
 import time
 from collections.abc import Iterator
 from datetime import timedelta
+from decimal import Decimal
 
 import httpx2
 import pytest
@@ -15,7 +16,13 @@ from app.core.settings import WorkerSettings
 from app.portfolio import worker as worker_module
 from app.portfolio.checks import KeyChecker
 from app.portfolio.connection import request_sync
-from app.portfolio.models import ExchangeAccount, Program, SyncRun
+from app.portfolio.models import (
+    CurrentPrice,
+    ExchangeAccount,
+    PortfolioSnapshot,
+    Program,
+    SyncRun,
+)
 from app.portfolio.report import sync_report
 from app.portfolio.sync import MISTAKE
 from app.portfolio.worker import LOCK, AlreadyRunning, Worker
@@ -27,7 +34,8 @@ HOUR = timedelta(hours=1)
 
 
 @pytest.fixture
-def running(worker: QuickWorker) -> Iterator[threading.Thread]:
+def running(worker: QuickWorker, monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Thread]:
+    monkeypatch.setattr(worker_module, "PRICES_EVERY", 0.05)
     thread = threading.Thread(target=worker.run, daemon=True)
     thread.start()
     yield thread
@@ -100,20 +108,33 @@ def test_a_second_program_refuses_to_start(
         connection.scalar(select(func.pg_advisory_unlock(LOCK)))
 
 
-def test_it_checks_the_key_and_reads_the_history_by_itself(
-    running: threading.Thread, owner: Owner, clock: Clock, only: Only
+def test_it_does_everything_by_itself(
+    running: threading.Thread, owner: Owner, stand_in: StandIn, clock: Clock, only: Only
 ) -> None:
     only("deposits")
+    btc = stand_in.add_pair("BTC", "USDT")
+    stand_in.set_prices(btc, {clock.now - timedelta(days=9): "50000"})
     me = owner.open_account(1)
     me.deposit("BTC", "1", clock.now - timedelta(days=1))
     owner.enter_key(me)
 
-    def is_finished() -> bool:
+    def value() -> Decimal | None:
         with owner.database() as db:
-            return db.scalar(select(SyncRun.status)) == "finished"
+            newest = select(PortfolioSnapshot.value).order_by(PortfolioSnapshot.day.desc())
+            return db.scalar(newest.limit(1))
 
-    wait_for(is_finished)
+    def price() -> Decimal | None:
+        with owner.database() as db:
+            return db.scalar(select(CurrentPrice.usdt).where(CurrentPrice.asset == "BTC"))
+
+    # It checks the key, reads the history and works out the figures.
+    wait_for(lambda: value() == 50000)
     owner.assert_adds_up(me)
+    # Meanwhile, the other thread keeps the prices of now fresh.
+    wait_for(lambda: price() == 50000)
+    stand_in.set_prices(btc, {clock.now - timedelta(days=9): "51000"})
+    wait_for(lambda: price() == 51000)
+    assert value() == 50000
 
 
 def test_a_long_wait_ends_when_you_disconnect_or_the_program_stops(

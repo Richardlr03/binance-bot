@@ -1,4 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+
+/** Stands in for the server, for what cannot be made to happen on the real one. */
+async function answer(page: Page, answers: Record<string, unknown>) {
+  for (const [address, json] of Object.entries(answers)) {
+    await page.route(address, (route) => route.fulfill({ json }));
+  }
+}
+
+const STATUS = { environment: "paper", binance_account: "real", binance: "not connected" };
 
 test("says so when the server is away, and works once it is back", async ({ page }) => {
   await page.route("/api/**", (route) => route.abort());
@@ -25,10 +34,9 @@ test("signing in never leads to another site", async ({ page }) => {
       ? route.fulfill({ json: { username: "someone", expires_at: "2027-01-01T00:00:00Z" } })
       : route.fulfill({ status: 401, json: { detail: "Sign in to continue." } });
   });
-  await page.route("/api/status", (route) =>
-    route.fulfill({
-      json: { environment: "paper", binance_account: "demo", binance: "not connected" },
-    }),
+  await answer(page, { "/api/status": STATUS });
+  await page.route("/api/dashboard", (route) =>
+    route.fulfill({ status: 409, json: { detail: "Binance is not connected." } }),
   );
 
   for (const [next, landing] of [
@@ -49,4 +57,57 @@ test("signing in never leads to another site", async ({ page }) => {
     await expect(page.getByRole("heading", { level: 1 }), next).toHaveText(landing);
     expect(new URL(page.url()).origin).toBe("http://localhost:4173");
   }
+});
+
+/** Settings, when Binance answers so fast that the page never sees the key being checked. */
+async function openSettings(page: Page, publicKey: string | null, checked: object) {
+  const connection = {
+    status: publicKey ? "preparing" : "not connected",
+    reason: null,
+    key_type: null,
+    public_key: publicKey,
+    api_key_last4: null,
+    restricted_to_address: null,
+    checked_at: null,
+    account: null,
+  };
+  await answer(page, {
+    "/api/session": { username: "someone", expires_at: "2027-01-01T00:00:00Z" },
+    "/api/status": STATUS,
+    "/api/binance": connection,
+    "/api/sync": { program_is_running: true, run: null, next_at: null, streams: [] },
+    "/api/problems": [],
+    "/api/sessions": [],
+  });
+  await page.route("/api/binance/connect", (route) => {
+    Object.assign(connection, checked);
+    return route.fulfill({ status: 202, json: null });
+  });
+  await page.goto("/settings");
+  return page.getByRole("region", { name: "Binance connection" });
+}
+
+test("a secret key that is refused at once does not stay in the form", async ({ page }) => {
+  const reason = "This key can do more than read.";
+  const pane = await openSettings(page, null, { status: "refused", reason });
+  await pane.getByRole("button", { name: "I already have a key with a secret key" }).click();
+  await pane.getByLabel("API key").fill("an API key");
+  await pane.getByLabel("Secret key").fill("a secret key");
+  await pane.getByLabel("Code from your authenticator app").fill("123456");
+  await pane.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(pane).toContainText(`The key was deleted. ${reason}`);
+  await expect(pane.getByRole("button", { name: "Make a key pair" })).toBeVisible();
+  await expect(pane.getByRole("textbox")).toHaveCount(0);
+});
+
+test("an API key that Binance does not know does not stay in the form", async ({ page }) => {
+  const reason = "Binance does not know this key.";
+  const pane = await openSettings(page, "the public key", { reason });
+  await pane.getByLabel("API key").fill("an API key");
+  await pane.getByLabel("Code from your authenticator app").fill("123456");
+  await pane.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(pane).toContainText(reason);
+  // The key pair is still good, so another API key can be entered.
+  await expect(pane.getByLabel("Public key")).toHaveValue("the public key");
+  await expect(pane.getByLabel("API key")).toHaveValue("");
 });

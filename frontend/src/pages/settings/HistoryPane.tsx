@@ -11,6 +11,7 @@ import { formatMoment } from "../../lib/dates";
 import { Pane } from "../../shell/Frame";
 import { Button } from "../../ui/Button";
 import { Attention, Failure } from "../../ui/Notice";
+import { Progress } from "../../ui/Progress";
 import { overallProgress, percent } from "./progress";
 
 export function HistoryPane({ connection, sync }: { connection: Connection; sync: Sync }) {
@@ -93,25 +94,15 @@ function Running({ sync, isFirst }: { sync: Sync; isFirst: boolean }) {
   // A history in Demo Trading only begins when you connect, so there is little to read.
   const takesLong = !useIsDemo() && isFirst;
   return (
-    <div className="grid max-w-prose gap-2">
-      <p id="reading">
-        Reading your history: {percent(progress)}
-        {takesLong ? (
-          <span className="block text-muted">
-            The first time takes about half an hour, because it goes back to 2017. You can close
-            this page.
-          </span>
-        ) : null}
-      </p>
-      <div
-        role="progressbar"
-        aria-labelledby="reading"
-        aria-valuenow={Math.floor(progress * 100)}
-        className="h-1.5 rounded-full bg-raised"
-      >
-        <div className="h-full rounded-full bg-accent" style={{ width: `${progress * 100}%` }} />
-      </div>
-    </div>
+    <Progress ratio={progress}>
+      Reading your history: {percent(progress)}
+      {takesLong ? (
+        <span className="block text-muted">
+          The first time takes about half an hour, because it goes back to 2017. You can close this
+          page.
+        </span>
+      ) : null}
+    </Progress>
   );
 }
 

@@ -135,7 +135,7 @@ class _Explanations:
                 SyncCoverage.asset.is_not(None),
                 SyncCoverage.binance_id.is_not(None),
             )
-            .order_by(SyncCoverage.from_time.desc())
+            .order_by(SyncCoverage.from_time.desc(), SyncCoverage.stream, SyncCoverage.binance_id)
         ):
             self._open[asset or ""].append(reason or "")
 

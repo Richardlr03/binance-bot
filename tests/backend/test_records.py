@@ -61,6 +61,7 @@ TRADE = {
 def test_buying_and_selling() -> None:
     bought = read(records.trade, TRADE, "BTCUSDT")
     assert (bought.type, bought.occurred_at, bought.symbol) == ("trade", WHEN, "BTCUSDT")
+    assert bought.order_id == 100234
     assert amounts(bought) == [
         ("BTC", "0.1", "spot", "received"),
         ("USDT", "-3000.05", "spot", "given"),
@@ -380,12 +381,18 @@ def test_leaving_a_locked_product_early_can_cost_something() -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "wallet"), [("REALTIME", "earn"), ("BONUS", "spot"), ("REWARDS", "spot")]
+    ("kind", "wallet", "note"),
+    [
+        ("REALTIME", "earn", "Simple Earn interest"),
+        ("BONUS", "spot", "Simple Earn bonus"),
+        ("REWARDS", "spot", "Simple Earn rewards"),
+        ("SOMETHING_NEW", "spot", "Simple Earn (SOMETHING_NEW)"),
+    ],
 )
-def test_simple_earn_rewards(kind: str, wallet: str) -> None:
+def test_simple_earn_rewards(kind: str, wallet: str, note: str) -> None:
     flexible = {"asset": "USDT", "rewards": "0.00687654", "type": kind, "time": AT}
     event = read(records.earn, flexible, "flexible rewards")
-    assert (event.type, event.note) == ("reward", f"Simple Earn ({kind})")
+    assert (event.type, event.note) == ("reward", note)
     assert amounts(event) == [("USDT", "0.00687654", wallet, "received")]
 
 
@@ -398,7 +405,8 @@ def test_binance_pay() -> None:
         "fundsDetail": [{"currency": "BNB", "amount": "23.72469206"}],
     }
     received = read(records.pay, record)
-    assert (received.type, received.note) == ("pay", "Binance Pay (C2C)")
+    assert (received.type, received.note) == ("pay", "Between two people")
+    assert read(records.pay, record | {"orderType": "SOMETHING_NEW"}).note == "SOMETHING_NEW"
     assert amounts(received) == [("BNB", "23.72469206", None, "received")]
     # Something that costs 20 USDT can be paid with other coins.
     parts = [{"currency": "BNB", "amount": "0.02"}, {"currency": "USDT", "amount": "8"}]

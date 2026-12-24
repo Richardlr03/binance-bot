@@ -25,6 +25,8 @@ class Endpoint:
 
 SERVER_TIME = Endpoint("/api/v3/time", "trading", 1, signed=False)
 EXCHANGE_INFO = Endpoint("/api/v3/exchangeInfo", "trading", 20, signed=False)
+CANDLES = Endpoint("/api/v3/klines", "trading", 2, signed=False)
+LAST_PRICES = Endpoint("/api/v3/ticker/price", "trading", 4, signed=False)
 ACCOUNT = Endpoint("/api/v3/account", "trading", 20)
 OPEN_ORDERS = Endpoint("/api/v3/openOrders", "trading", 80)
 TRADES = Endpoint("/api/v3/myTrades", "trading", 20)

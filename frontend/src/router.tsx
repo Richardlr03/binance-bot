@@ -8,15 +8,21 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { connectionQuery, problemsQuery, syncQuery } from "./api/binance";
+import { dashboardQuery } from "./api/dashboard";
 import { portfolioQuery } from "./api/portfolio";
 import { browsersQuery, sessionQuery, signOut } from "./api/session";
 import { statusQuery } from "./api/status";
+import { choicesQuery } from "./api/transactions";
+import { AnalyticsPage } from "./pages/analytics/AnalyticsPage";
+import { readPeriod } from "./pages/analytics/periods";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
 import { NotBuiltPage } from "./pages/NotBuiltPage";
 import { ProblemPage } from "./pages/ProblemPage";
 import { PortfolioPage } from "./pages/portfolio/PortfolioPage";
 import { SignInPage } from "./pages/SignInPage";
 import { SettingsPage } from "./pages/settings/SettingsPage";
+import { type ListSearch, readList } from "./pages/transactions/search";
+import { TransactionsPage } from "./pages/transactions/TransactionsPage";
 import { Frame } from "./shell/Frame";
 import { modeOf } from "./shell/mode";
 import { useSignOut } from "./shell/useSignOut";
@@ -94,13 +100,29 @@ const page = <Path extends string>(
 const later = <Path extends string>(path: Path, title: string) =>
   page(path, () => <NotBuiltPage title={title} />);
 
+// What these two show is in their address, so that a bookmark or the back button returns to it.
+const analyticsRoute = createRoute({
+  getParentRoute: () => signedIn,
+  path: "/analytics",
+  validateSearch: readPeriod,
+  loader: ({ context }) => context.queryClient.ensureQueryData(dashboardQuery),
+  component: AnalyticsPage,
+});
+const transactionsRoute = createRoute({
+  getParentRoute: () => signedIn,
+  path: "/transactions",
+  validateSearch: (search): ListSearch => readList(search),
+  loader: ({ context }) => context.queryClient.ensureQueryData(choicesQuery),
+  component: TransactionsPage,
+});
+
 const routeTree = root.addChildren([
   signInRoute,
   signedIn.addChildren([
-    page("/", DashboardPage),
+    page("/", DashboardPage, [dashboardQuery]),
     page("/portfolio", PortfolioPage, [portfolioQuery, connectionQuery, syncQuery]),
-    later("/analytics", "Analytics"),
-    later("/transactions", "Transaction history"),
+    analyticsRoute,
+    transactionsRoute,
     later("/bot", "Trading bot"),
     later("/strategies", "Strategies"),
     later("/positions", "Open positions"),

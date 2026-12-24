@@ -31,7 +31,7 @@ from app.binance.errors import (
 from app.core import audit
 from app.core.db import Database
 from app.core.settings import AccountKind
-from app.portfolio import ledger
+from app.portfolio import figures, ledger
 from app.portfolio.compare import compare
 from app.portfolio.holdings import (
     pairs_are_fresh,
@@ -128,6 +128,8 @@ def carry_out(run: Run, watch: Callable[[], None]) -> None:
 
     if cut_off is None and (suspects := _suspects(run)):
         cut_off = _work_through(run, [BY_NAME[TRADES]], suspects)
+        if cut_off is None and (new := _pairs_without_orders(run)):
+            cut_off = _work_through(run, [BY_NAME[ORDERS]], new)
     _finish(run, problems, cut_off)
 
 
@@ -169,6 +171,7 @@ def _begin(run: Run, now: datetime) -> None:
 def _finish(run: Run, problems: list[str], cut_off: str | None) -> None:
     now = run.now()
     with run.saving() as db:
+        figures.outdate(db, run.account_id)
         ledger.count_twins_once(db, run.account_id)
         compare(db, run.account_id, now)
         failed = db.scalars(
@@ -226,12 +229,12 @@ def _end_job(run: Run, stream: Stream, error: str | None) -> None:
 
 
 def _work_through(
-    run: Run, streams: Sequence[Stream], suspects: Sequence[str] | None = None
+    run: Run, streams: Sequence[Stream], pairs: Sequence[str] | None = None
 ) -> str | None:
     """Reads one kind after the other. Returns why it stopped early, if it did."""
     for position, stream in enumerate(streams):
         try:
-            _read_stream(run, stream, suspects)
+            _read_stream(run, stream, pairs)
         except (Unreachable, SlowDown) as problem:
             # Nothing else can be read right now either.
             for unread in streams[position:]:
@@ -240,17 +243,17 @@ def _work_through(
     return None
 
 
-def _read_stream(run: Run, stream: Stream, suspects: Sequence[str] | None) -> None:
+def _read_stream(run: Run, stream: Stream, pairs: Sequence[str] | None) -> None:
     now = run.binance.time()
     with run.saving() as db:
         _update_job(db, run, stream, status="running", started_at=run.now())
     try:
         if stream.by_pair is not None:
-            symbols = suspects
+            symbols = pairs
             if symbols is None:
                 with run.saving() as db:
                     symbols = _pairs_to_check(db, run, stream, now)
-            is_search = suspects is not None
+            is_search = pairs is not None and stream.name == TRADES
             error = _read_pairs(run, stream, stream.by_pair, symbols, is_search=is_search)
         else:
             error = _read_sources(run, stream, now)
@@ -537,6 +540,15 @@ def _suspects(run: Run) -> list[str]:
             if now - last >= SUSPECTS_EVERY or last < max(wrong[coin] for coin in coins):
                 found.append((len(coins) < 2, pair.status != "TRADING", pair.symbol))
         return [symbol for *_, symbol in sorted(found)]
+
+
+def _pairs_without_orders(run: Run) -> list[str]:
+    """Those with a trade that the search has just found. Their orders were never asked for."""
+    orders = BY_NAME[ORDERS]
+    with run.saving() as db:
+        checked = _last_checked(db, run, orders)
+        used = _pairs_to_check(db, run, orders, run.binance.time())
+    return [symbol for symbol in used if symbol not in checked]
 
 
 def _read_pairs(

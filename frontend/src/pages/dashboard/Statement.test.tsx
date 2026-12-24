@@ -15,6 +15,7 @@ const DAY: DaySummary = {
   overall_return: "0.1",
   fees_paid: "1.50",
   trades: 1234,
+  complete: true,
 };
 
 /** The visible text of each line, such as "Net invested 1,000.00". */
@@ -43,7 +44,14 @@ it("goes from the money put in to the portfolio value", () => {
 
 it("shows money that nothing explains, instead of hiding it", () => {
   expect(lines({ ...DAY, portfolio_value: "1097.50" })).toContain("Not explained \u22122.50");
-  expect(lines({ ...DAY, portfolio_value: "1100.00000001" }).join()).toContain("Not explained");
+  expect(lines({ ...DAY, portfolio_value: "1100.01" })).toContain("Not explained +0.01");
+});
+
+it("does not mind that the server rounds every amount", () => {
+  const rounded = lines({ ...DAY, portfolio_value: "1100.00499999", unrealised: "25.00500001" });
+  expect(rounded.join()).not.toContain("Not explained");
+  expect(rounded).toContain("Portfolio value 1,100.00");
+  expect(rounded).toContain("Unrealised P&L +25.00");
 });
 
 it("shows withdrawals only when there were any", () => {

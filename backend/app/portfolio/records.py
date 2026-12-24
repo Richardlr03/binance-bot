@@ -39,6 +39,8 @@ class Event:
     entries: tuple[Entry, ...]
     symbol: str | None = None
     note: str | None = None
+    # The order that a trade belongs to.
+    order_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -134,10 +136,11 @@ def _event(
     *,
     symbol: str | None = None,
     note: str | None = None,
+    order_id: int | None = None,
 ) -> Event:
     # A fee of zero, for example, did not change anything.
     changed = tuple(entry for entry in entries if entry.amount != 0)
-    return Event(kind, occurred_at, changed, symbol, note)
+    return Event(kind, occurred_at, changed, symbol, note, order_id)
 
 
 def _unknown_status(status: object, asset: str | None) -> NotUnderstood:
@@ -161,6 +164,7 @@ def starting_funds(record: Record, _: str, __: Pairs) -> Reading:
 
 
 def trade(record: Record, symbol: str, pairs: Pairs) -> Reading:
+    """The coin that was bought or sold comes first."""
     if symbol not in pairs:
         raise NotUnderstood(f"unknown trading pair: {symbol}")
     base, quote = pairs[symbol]
@@ -175,6 +179,7 @@ def trade(record: Record, symbol: str, pairs: Pairs) -> Reading:
         moment(record, "time"),
         [*(received if bought else given), *paid],
         symbol=symbol,
+        order_id=int(positive(record, "orderId")),
     )
 
 
@@ -366,6 +371,19 @@ def p2p(record: Record, _: str, __: Pairs) -> Reading:
     )
 
 
+_PAID = {
+    "PAY": "To a merchant",
+    "PAY_REFUND": "Refund from a merchant",
+    "C2C": "Between two people",
+    "C2C_HOLDING": "To someone new on Binance",
+    "C2C_HOLDING_RF": "Refund from someone new on Binance",
+    "CRYPTO_BOX": "Crypto box",
+    "CRYPTO_BOX_RF": "Refund of a crypto box",
+    "PAYOUT": "From a company",
+    "REMITTANCE": "Remittance",
+}
+
+
 def pay(record: Record, _: str, __: Pairs) -> Reading:
     """Binance Pay. When you pay, `fundsDetail` says which coins it was paid with."""
     amount, currency = number(record, "amount"), text(record, "currency")
@@ -379,7 +397,7 @@ def pay(record: Record, _: str, __: Pairs) -> Reading:
             Entry(text(part, "currency"), -abs(number(part, "amount")), None, "given")
             for part in parts
         ]
-    return _event("pay", occurred_at, entries, note=f"Binance Pay ({kind})")
+    return _event("pay", occurred_at, entries, note=_PAID.get(kind, kind))
 
 
 def reward(record: Record, _: str, __: Pairs) -> Reading:
@@ -397,6 +415,13 @@ def reward(record: Record, _: str, __: Pairs) -> Reading:
     )
 
 
+_EARNED = {
+    "REALTIME": "Simple Earn interest",
+    "BONUS": "Simple Earn bonus",
+    "REWARDS": "Simple Earn rewards",
+}
+
+
 def earn(record: Record, scope: str, _: Pairs) -> Reading:
     """Simple Earn. Coins that go in or come out stay yours, so they only change wallets."""
     coin = text(record, "asset")
@@ -409,7 +434,7 @@ def earn(record: Record, scope: str, _: Pairs) -> Reading:
             "reward",
             moment(record, "time"),
             [Entry(coin, positive(record, name), wallet, "received")],
-            note=f"Simple Earn ({kind})",
+            note=_EARNED.get(kind, f"Simple Earn ({kind})"),
         )
 
     amount, status = positive(record, "amount"), text(record, "status")

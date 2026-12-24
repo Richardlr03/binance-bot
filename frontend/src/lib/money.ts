@@ -28,13 +28,24 @@ export function formatQuantity(value: string, minDecimals = 0): string {
   return exact.isNegative() && !exact.isZero() ? MINUS + text : text;
 }
 
-/** Prices below 1 keep all their digits. Some coins cost a tiny fraction of a USDT. */
+/** With six digits, because 5,000 coins at 1.00102 are not worth the same as at 1.00. */
 export function formatPrice(value: string): string {
-  return new Exact(value).abs().lessThan(1) ? formatQuantity(value, 2) : formatMoney(value);
+  const exact = new Exact(value);
+  const beforePoint = exact.e + 1;
+  return formatQuantity(exact.toDecimalPlaces(Math.max(2, 6 - beforePoint)).toFixed(), 2);
 }
 
 export function formatPercent(ratio: string, options: MoneyOptions = {}): string {
   return `${formatMoney(new Exact(ratio).times(100).toFixed(), options)}%`;
+}
+
+/** For the axis of a chart, where an ordinary number is exact enough. */
+export function formatAxis(value: number): string {
+  return value.toLocaleString("en-US").replace("-", MINUS);
+}
+
+export function formatAxisPercent(ratio: number): string {
+  return `${formatAxis(ratio * 100)}%`;
 }
 
 /** Judged on the rounded figure, so a shown "0.00" is never green or red. */
@@ -52,8 +63,16 @@ export function subtract(value: string, other: string): string {
   return new Exact(value).minus(other).toFixed();
 }
 
+export function divide(value: string, by: string): string {
+  return new Exact(value).div(by).toFixed();
+}
+
 export function isZero(value: string): boolean {
   return new Exact(value).isZero();
+}
+
+export function isLess(value: string, limit: string): boolean {
+  return new Exact(value).lessThan(limit);
 }
 
 /**

@@ -1,108 +1,94 @@
-import type { DashboardData, Holding } from "../../api/dashboard";
-import { formatMoney, formatPercent, formatPrice, formatQuantity } from "../../lib/money";
+import { Link } from "@tanstack/react-router";
+import type { Dashboard, Holding } from "../../api/dashboard";
+import {
+  addAll,
+  formatMoney,
+  formatPercent,
+  formatPrice,
+  formatQuantity,
+  isLess,
+} from "../../lib/money";
 import { Pane } from "../../shell/Frame";
 import { Change } from "../../ui/Amount";
+import { Unknown } from "../../ui/Sum";
+import { type Column, Line, Table } from "../../ui/Table";
 
-const NUMBER = "py-2 pl-6 text-right whitespace-nowrap";
+const NO_PRICE = "Binance has no price for it";
+/** Accounts often have many leftovers. The Portfolio page lists them too. */
+const LITTLE = "1";
 
-export function Holdings({
-  data,
-  isConnected,
-}: {
-  data: DashboardData | null;
-  isConnected: boolean;
-}) {
+export function Holdings({ data }: { data: Dashboard | null }) {
   const holdings = data?.holdings ?? [];
+  const worthShowing = holdings.filter(({ price, value }) => price && !isLess(value, LITTLE));
+  const others = holdings.filter((holding) => !worthShowing.includes(holding));
   return (
     <Pane aria-labelledby="holdings" className="grow">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 pb-2">
         <h2 id="holdings" className="font-semibold">
           Holdings
         </h2>
-        {data ? (
+        {data?.today ? (
           <p className="text-muted">
             <span className="text-ink">{formatMoney(data.available)}</span> USDT available to trade
           </p>
         ) : null}
       </div>
       {holdings.length === 0 ? (
-        <p className="border-t border-rule py-3 text-muted">
-          {data === null && isConnected
-            ? "Your coins and their value appear here in the next phase."
-            : "There are no holdings to show yet."}
-        </p>
+        <p className="border-t border-rule py-3 text-muted">There are no holdings to show yet.</p>
       ) : (
         <>
-          <WideTable holdings={holdings} />
-          <NarrowList holdings={holdings} />
+          <Table
+            columns={COLUMNS}
+            rows={worthShowing}
+            keyOf={({ asset }) => asset}
+            narrow={(holding) => <OnPhone holding={holding} />}
+          />
+          <Others holdings={others} />
         </>
       )}
     </Pane>
   );
 }
 
-function WideTable({ holdings }: { holdings: Holding[] }) {
+const COLUMNS: Column<Holding>[] = [
+  { name: "Coin", show: ({ asset }) => asset },
+  { name: "Amount", show: ({ quantity }) => formatQuantity(quantity) },
+  { name: "Price", show: (holding) => <Price of={holding} /> },
+  { name: "Value", show: ({ value }) => formatMoney(value) },
+  { name: "Unrealised P&L", show: ({ unrealised }) => <Change value={unrealised} /> },
+  { name: "Share of portfolio", isText: true, show: ({ share }) => <Share ratio={share} /> },
+];
+
+function OnPhone({ holding }: { holding: Holding }) {
   return (
-    <table className="hidden w-full md:table">
-      <thead className="text-small text-muted">
-        <tr>
-          <th className="py-2 text-left font-normal">Coin</th>
-          <th className={`${NUMBER} font-normal`}>Amount</th>
-          <th className={`${NUMBER} font-normal`}>Price</th>
-          <th className={`${NUMBER} font-normal`}>Value</th>
-          <th className={`${NUMBER} font-normal`}>Unrealised P&L</th>
-          <th className="w-1/4 py-2 pl-10 text-left font-normal">Share of portfolio</th>
-        </tr>
-      </thead>
-      <tbody>
-        {holdings.map((holding) => (
-          <tr key={holding.symbol} className="border-t border-rule hover:bg-raised/40">
-            <th scope="row" className="py-2 text-left font-medium whitespace-nowrap">
-              {holding.symbol} <span className="ml-1 font-normal text-muted">{holding.name}</span>
-            </th>
-            <td className={NUMBER}>{formatQuantity(holding.quantity)}</td>
-            <td className={NUMBER}>{formatPrice(holding.price)}</td>
-            <td className={NUMBER}>{formatMoney(holding.value)}</td>
-            <td className={NUMBER}>
-              <Change value={holding.unrealised} />
-            </td>
-            <td className="py-2 pl-10">
-              <Share ratio={holding.share} />
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <>
+      <Line
+        left={<span className="font-medium">{holding.asset}</span>}
+        right={formatMoney(holding.value)}
+      />
+      <Line
+        isSmall
+        left={
+          <>
+            {formatQuantity(holding.quantity)} at <Price of={holding} />
+          </>
+        }
+        right={<Change value={holding.unrealised} />}
+      />
+      <div className="pt-1.5 text-small">
+        <Share ratio={holding.share} />
+      </div>
+    </>
   );
 }
 
-function NarrowList({ holdings }: { holdings: Holding[] }) {
-  return (
-    <ul className="md:hidden">
-      {holdings.map((holding) => (
-        <li key={holding.symbol} className="border-t border-rule py-2.5">
-          <div className="flex justify-between gap-4">
-            <span className="font-medium">{holding.symbol}</span>
-            <span>{formatMoney(holding.value)}</span>
-          </div>
-          <div className="flex justify-between gap-4 text-small text-muted">
-            <span>
-              {formatQuantity(holding.quantity)} at {formatPrice(holding.price)}
-            </span>
-            <Change value={holding.unrealised} />
-          </div>
-          <div className="pt-1.5 text-small">
-            <Share ratio={holding.share} />
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
+function Price({ of: { price } }: { of: Holding }) {
+  return price ? formatPrice(price) : <Unknown meaning={NO_PRICE} />;
 }
 
 function Share({ ratio }: { ratio: string }) {
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3 md:min-w-40">
       <div className="h-1.5 grow">
         <div
           className="h-full min-w-0.5 rounded-r-full bg-accent"
@@ -111,5 +97,20 @@ function Share({ ratio }: { ratio: string }) {
       </div>
       <span className="w-13 text-right">{formatPercent(ratio, { decimals: 1 })}</span>
     </div>
+  );
+}
+
+function Others({ holdings }: { holdings: Holding[] }) {
+  if (holdings.length === 0) return null;
+  const value = addAll(holdings.map((holding) => holding.value));
+  return (
+    <p className="border-t border-rule py-2.5 text-muted">
+      {holdings.length === 1 ? "1 more coin is" : `${holdings.length} more coins are`} worth less
+      than {LITTLE} USDT{holdings.length === 1 ? "" : " each"}, {formatMoney(value)} in total.{" "}
+      <Link to="/portfolio" className="text-ink underline underline-offset-4">
+        Portfolio
+      </Link>{" "}
+      lists everything.
+    </p>
   );
 }

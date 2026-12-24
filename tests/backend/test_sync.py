@@ -267,6 +267,8 @@ def test_the_first_trade_on_a_new_pair_is_found_in_the_same_sync(
     stand_in.asked.clear()
     assert owner.sync(hours=1).error is None
     assert _pairs_asked(stand_in) == {"BTCUSDT", "SOLUSDT"}
+    # Together with the order that it belongs to.
+    assert _pairs_asked(stand_in, "/api/v3/allOrders") == {"BTCUSDT", "SOLUSDT"}
     owner.assert_adds_up(me)
 
     # Once a week every pair is checked, because a trade can also hide without a difference.
@@ -275,8 +277,8 @@ def test_the_first_trade_on_a_new_pair_is_found_in_the_same_sync(
     assert _pairs_asked(stand_in) == {*stand_in.pairs}
 
 
-def _pairs_asked(stand_in: StandIn) -> set[str]:
-    return {params["symbol"] for path, params in stand_in.asked if path == "/api/v3/myTrades"}
+def _pairs_asked(stand_in: StandIn, about: str = "/api/v3/myTrades") -> set[str]:
+    return {params["symbol"] for path, params in stand_in.asked if path == about}
 
 
 def test_a_record_that_is_not_final_is_followed_until_it_is(
@@ -448,7 +450,12 @@ def test_an_entry_by_hand_closes_a_gap(owner: Owner, clock: Clock, only: Only) -
         ledger.rebuild(db, account)
         from_binance = db.scalars(select(Transaction.id).where(Transaction.origin == "binance"))
         assert not ledger.remove_by_hand(db, account, from_binance.one())
-        assert not ledger.remove_by_hand(db, account + 1, number)
+        other = ExchangeAccount(
+            exchange="binance", kind="demo", exchange_user_id="2", connected_at=clock.now
+        )
+        db.add(other)
+        db.flush()
+        assert not ledger.remove_by_hand(db, other.id, number)
         assert ledger.remove_by_hand(db, account, number)
         compare(db, account, clock.now)
     assert owner.differences()["USDT"].difference == 500

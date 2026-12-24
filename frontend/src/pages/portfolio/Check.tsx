@@ -2,10 +2,9 @@ import type { Difference, OpenRecord, Portfolio } from "../../api/portfolio";
 import { formatMoment } from "../../lib/dates";
 import { formatQuantity } from "../../lib/money";
 import { Pane } from "../../shell/Frame";
+import { type Column, Line, Table } from "../../ui/Table";
 
-const NUMBER = "py-2 pl-6 text-right whitespace-nowrap";
-
-/** Every figure in later phases comes from the history, so this says how far it can be trusted. */
+/** Every figure in this app comes from the history, so this says how far it can be trusted. */
 export function Check({
   data,
   place,
@@ -71,47 +70,40 @@ function WhatNow({ isReading, mayBeReset }: { isReading: boolean; mayBeReset: bo
 }
 
 function Differences({ rows, place }: { rows: Difference[]; place: string }) {
+  const columns: Column<Difference>[] = [
+    { name: "Coin", show: ({ asset }) => asset },
+    { name: `Balance ${place}`, show: (row) => formatQuantity(row.binance_amount) },
+    { name: "In your history", show: (row) => formatQuantity(row.ledger_amount) },
+    {
+      name: "Difference",
+      show: (row) => <span className="text-attention">{signed(row.difference)}</span>,
+    },
+    {
+      name: "Why",
+      isText: true,
+      show: (row) => <span className="text-small text-muted">{row.explanation}</span>,
+    },
+  ];
   return (
-    <>
-      <table className="mt-3 hidden w-full md:table">
-        <thead className="text-small text-muted">
-          <tr>
-            <th className="py-2 text-left font-normal">Coin</th>
-            <th className={`${NUMBER} font-normal`}>Balance {place}</th>
-            <th className={`${NUMBER} font-normal`}>In your history</th>
-            <th className={`${NUMBER} font-normal`}>Difference</th>
-            <th className="w-1/2 py-2 pl-10 text-left font-normal">Why</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.asset} className="border-t border-rule align-top">
-              <th scope="row" className="py-2 text-left font-medium">
-                {row.asset}
-              </th>
-              <td className={NUMBER}>{formatQuantity(row.binance_amount)}</td>
-              <td className={NUMBER}>{formatQuantity(row.ledger_amount)}</td>
-              <td className={`${NUMBER} text-attention`}>{signed(row.difference)}</td>
-              <td className="py-2 pl-10 text-small text-muted">{row.explanation}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <ul className="mt-3 md:hidden">
-        {rows.map((row) => (
-          <li key={row.asset} className="border-t border-rule py-2.5">
-            <div className="flex justify-between gap-4">
-              <span className="font-medium">{row.asset}</span>
-              <span className="text-attention">{signed(row.difference)}</span>
-            </div>
+    <div className="pt-3">
+      <Table
+        columns={columns}
+        rows={rows}
+        keyOf={({ asset }) => asset}
+        narrow={(row) => (
+          <>
+            <Line
+              left={<span className="font-medium">{row.asset}</span>}
+              right={<span className="text-attention">{signed(row.difference)}</span>}
+            />
             <p className="text-small text-muted">
               {formatQuantity(row.binance_amount)} {place}, {formatQuantity(row.ledger_amount)} in
               your history. {row.explanation}
             </p>
-          </li>
-        ))}
-      </ul>
-    </>
+          </>
+        )}
+      />
+    </div>
   );
 }
 

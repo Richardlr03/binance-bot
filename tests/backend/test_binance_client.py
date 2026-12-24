@@ -35,8 +35,10 @@ ALLOWED = {
     "/api/v3/account",
     "/api/v3/allOrders",
     "/api/v3/exchangeInfo",
+    "/api/v3/klines",
     "/api/v3/myTrades",
     "/api/v3/openOrders",
+    "/api/v3/ticker/price",
     "/api/v3/time",
     "/sapi/v1/account/apiRestrictions",
     "/sapi/v1/accountSnapshot",
@@ -144,6 +146,7 @@ def test_the_program_has_no_code_for_anything_but_reading() -> None:
     } == {
         "app/binance/client.py",
         "app/portfolio/checks.py",
+        "app/portfolio/refresh.py",
         "app/portfolio/worker.py",
     }
 

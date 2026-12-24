@@ -52,6 +52,42 @@ def test_a_key_from_before_demo_trading_is_for_the_real_account(
     engine.dispose()
 
 
+def test_a_history_from_before_the_figures_gets_them(empty_database: NewDatabase) -> None:
+    """The order of every trade is filled in, and the sync program works out the rest."""
+    engine = make_engine(empty_database())
+    with engine.begin() as connection:
+        config = migration_config(connection)
+        command.upgrade(config, "0003")
+        for statement in (
+            "INSERT INTO exchange_accounts (exchange, kind, exchange_user_id, connected_at) "
+            "VALUES ('binance', 'demo', 'not read yet', now())",
+            "INSERT INTO exchange_accounts "
+            "(exchange, kind, exchange_user_id, connected_at, disconnected_at, updated_at) "
+            "VALUES ('binance', 'demo', 'has a history', now(), now(), now())",
+            "INSERT INTO raw_records "
+            "(account_id, stream, scope, binance_id, payload, origin, fetched_at) "
+            "SELECT id, stream, '', '1', payload::jsonb, 'binance', now() "
+            "FROM exchange_accounts, (VALUES "
+            "('trades', '{\"id\": 1, \"orderId\": 940708407462087195}'), "
+            "('converts', '{\"orderId\": 5}')) AS made (stream, payload) "
+            "WHERE exchange_user_id = 'has a history'",
+            "INSERT INTO transactions (account_id, raw_record_id, type, occurred_at, origin) "
+            "SELECT account_id, id, rtrim(stream, 's'), now(), 'binance' FROM raw_records",
+        ):
+            connection.exec_driver_sql(statement)
+        command.upgrade(config, "head")
+        orders = connection.execute(text("SELECT type, order_id FROM transactions ORDER BY type"))
+        assert orders.all() == [("convert", None), ("trade", 940708407462087195)]
+        waiting = connection.execute(
+            text(
+                "SELECT exchange_user_id, wanted, done "
+                "FROM figures JOIN exchange_accounts ON exchange_accounts.id = account_id"
+            )
+        )
+        assert waiting.all() == [("has a history", 1, 0)]
+    engine.dispose()
+
+
 def _rules(engine: Engine) -> set[tuple[str, ...]]:
     with engine.connect() as connection:
         constraints = connection.execute(

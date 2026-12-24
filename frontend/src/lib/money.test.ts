@@ -50,10 +50,20 @@ it("stays exact for amounts with more digits than ordinary numbers can hold", ()
   expect(subtract(large, "0.00000009")).toBe("98765432109876543210.12345669");
 });
 
-it("keeps every digit of a tiny price", () => {
-  expect(formatPrice("0.00001234")).toBe("0.00001234");
-  expect(formatPrice("0.5")).toBe("0.50");
-  expect(formatPrice("93412.5")).toBe("93,412.50");
+it.each([
+  ["0", "0.00"],
+  ["0.00001234", "0.00001234"],
+  ["0.0235294117647058823", "0.0235294"],
+  ["0.5", "0.50"],
+  ["1", "1.00"],
+  ["1.00102", "1.00102"],
+  ["23.456789", "23.4568"],
+  ["150.25", "150.25"],
+  ["999.99996", "1,000.00"],
+  ["93412.5", "93,412.50"],
+  ["93412.5678", "93,412.57"],
+])("shows a price of %s as %s", (price, shown) => {
+  expect(formatPrice(price)).toBe(shown);
 });
 
 it("shows a ratio as a percentage", () => {

@@ -37,6 +37,12 @@ type TransactionType = Literal[
 # "moved" stays inside the portfolio. "paid in" and "paid out" is money that went past the balance,
 # such as a card payment: it cancels out the same amount given or received in the transaction.
 type Role = Literal["received", "given", "fee", "moved", "paid in", "paid out"]
+# How the value of an entry is known: it is USDT itself, it follows from the other side of the same
+# trade, or it comes from Binance's price at that minute.
+type PriceSource = Literal["usdt", "trade", "price"]
+# Why coins left. The gain on a withdrawal is kept apart, because it is not a trading profit.
+type DisposalKind = Literal["sale", "fee", "reward", "withdrawal", "withdrawal fee"]
+type FigureGapKind = Literal["missing coins", "no value", "no price"]
 
 
 def one_of(column: str, allowed: TypeAliasType) -> CheckConstraint:
@@ -280,8 +286,10 @@ class Transaction(Base):
     account_id: Mapped[int] = mapped_column(ForeignKey("exchange_accounts.id"))
     # Empty for an entry made by hand.
     raw_record_id: Mapped[int | None] = mapped_column(ForeignKey("raw_records.id"), unique=True)
-    type: Mapped[str]
+    type: Mapped[TransactionType] = mapped_column(Text)
     symbol: Mapped[str | None]
+    # The order that a trade belongs to. Binance can fill one order in many trades.
+    order_id: Mapped[int | None] = mapped_column(BigInteger)
     occurred_at: Mapped[datetime]
     origin: Mapped[str]
     note: Mapped[str | None]
@@ -297,6 +305,7 @@ class LedgerEntry(Base):
     __table_args__ = (
         one_of("wallet", Wallet),
         one_of("role", Role),
+        one_of("price_source", PriceSource),
         CheckConstraint("amount <> 0", name="not_zero"),
     )
 
@@ -308,7 +317,10 @@ class LedgerEntry(Base):
     amount: Mapped[Decimal]
     # Empty when Binance does not say which wallet it was.
     wallet: Mapped[str | None]
-    role: Mapped[str]
+    role: Mapped[Role] = mapped_column(Text)
+    # Worked out together with the profit. Empty when nothing says what it was worth.
+    usdt_value: Mapped[Decimal | None]
+    price_source: Mapped[str | None]
 
 
 class BalanceDifference(Base):
@@ -344,3 +356,169 @@ class Program(Base):
     name: Mapped[str] = mapped_column(primary_key=True)
     started_at: Mapped[datetime]
     seen_at: Mapped[datetime]
+
+
+class Price(Base):
+    """What a coin was worth at one moment in the past: the last price on Binance before it.
+
+    `at` is a full minute, or midnight for the end of a day. Such a price never changes any more.
+    """
+
+    __tablename__ = "prices"
+    __table_args__ = (
+        one_of("account_kind", AccountKind),
+        CheckConstraint("usdt > 0", name="positive"),
+        CheckConstraint("(usdt IS NULL) = (pairs IS NULL)", name="source_given"),
+    )
+
+    # Demo Trading has prices of its own, which are only similar to the real ones.
+    account_kind: Mapped[AccountKind] = mapped_column(Text, primary_key=True)
+    asset: Mapped[str] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(primary_key=True)
+    # Empty when Binance had no price.
+    usdt: Mapped[Decimal | None]
+    # The trading pairs that it comes from.
+    pairs: Mapped[str | None]
+
+
+class CurrentPrice(Base):
+    """What a coin is worth now. The sync program replaces it every few seconds."""
+
+    __tablename__ = "current_prices"
+    __table_args__ = (one_of("account_kind", AccountKind),)
+
+    account_kind: Mapped[AccountKind] = mapped_column(Text, primary_key=True)
+    asset: Mapped[str] = mapped_column(primary_key=True)
+    usdt: Mapped[Decimal | None]
+    at: Mapped[datetime]
+
+
+# --- Figures ---
+#
+# Everything below is worked out from the history and the prices, and can be worked out again at any
+# time. New figures replace the old ones all at once. Until then the old ones stay, also when their
+# transaction was rebuilt in the meantime, so they do not refer to it with a foreign key.
+
+
+class Figures(Base):
+    """Whether the figures of an account are up to date."""
+
+    __tablename__ = "figures"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("exchange_accounts.id"), primary_key=True)
+    # Goes up with every change of the history. The figures are up to date when both are equal.
+    wanted: Mapped[int] = mapped_column(BigInteger)
+    done: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    # On Binance's clock: the figures include everything up to this moment.
+    as_of: Mapped[datetime | None]
+    worked_out_at: Mapped[datetime | None]
+    # How many prices of the past were read, while that goes on.
+    prices_done: Mapped[int] = mapped_column(server_default=text("0"))
+    prices_total: Mapped[int | None]
+    # Why the last attempt failed.
+    error: Mapped[str | None]
+
+
+class Lot(Base):
+    """Coins that came in together. The oldest coins count as sold first."""
+
+    __tablename__ = "lots"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("exchange_accounts.id"), primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
+    asset: Mapped[str]
+    # Empty for coins that no record explains.
+    transaction_id: Mapped[int | None] = mapped_column(BigInteger)
+    acquired_at: Mapped[datetime]
+    quantity: Mapped[Decimal]
+    # Of the whole quantity, with the fees that were paid for buying it.
+    cost_usdt: Mapped[Decimal]
+    remaining: Mapped[Decimal]
+
+
+class LotDisposal(Base):
+    """Coins that left, matched with the lot they came from."""
+
+    __tablename__ = "lot_disposals"
+    __table_args__ = (
+        one_of("kind", DisposalKind),
+        Index("ix_lot_disposals_account_id_occurred_at", "account_id", "occurred_at"),
+    )
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("exchange_accounts.id"), primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
+    # Empty when no record shows where the coins came from.
+    lot_number: Mapped[int | None]
+    # Empty for coins that are gone without a record.
+    transaction_id: Mapped[int | None] = mapped_column(BigInteger)
+    kind: Mapped[str]
+    asset: Mapped[str]
+    symbol: Mapped[str | None]
+    order_id: Mapped[int | None] = mapped_column(BigInteger)
+    occurred_at: Mapped[datetime]
+    quantity: Mapped[Decimal]
+    proceeds_usdt: Mapped[Decimal]
+    # The fees of a sale, which are taken off its result.
+    fee_usdt: Mapped[Decimal]
+    cost_usdt: Mapped[Decimal]
+    # Proceeds without the fees and the cost.
+    realised_pnl: Mapped[Decimal]
+    held_seconds: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class PortfolioSnapshot(Base):
+    """The whole portfolio at the end of a day. The last one is as of the last sync.
+
+    Apart from the value and what follows from it, everything counts from the beginning of the
+    history up to that day.
+    """
+
+    __tablename__ = "portfolio_snapshots"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("exchange_accounts.id"), primary_key=True)
+    day: Mapped[date] = mapped_column(primary_key=True)
+    value: Mapped[Decimal]
+    put_in: Mapped[Decimal]
+    taken_out: Mapped[Decimal]
+    realised: Mapped[Decimal]
+    unrealised: Mapped[Decimal]
+    rewards: Mapped[Decimal]
+    withdrawn_gains: Mapped[Decimal]
+    withdrawal_fees: Mapped[Decimal]
+    trading_fees: Mapped[Decimal]
+    trades: Mapped[int]
+    # Begins at 1. Only prices, trading, rewards and fees move it, not deposits and withdrawals.
+    growth_index: Mapped[Decimal]
+    # False when something is missing that changes these figures. figure_gaps says what.
+    complete: Mapped[bool]
+
+
+class SnapshotAsset(Base):
+    """One coin at the end of a day."""
+
+    __tablename__ = "snapshot_assets"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("exchange_accounts.id"), primary_key=True)
+    day: Mapped[date] = mapped_column(primary_key=True)
+    asset: Mapped[str] = mapped_column(primary_key=True)
+    quantity: Mapped[Decimal]
+    # Empty when Binance had no price. The value is 0 then.
+    price: Mapped[Decimal | None]
+    value: Mapped[Decimal]
+    cost: Mapped[Decimal]
+
+
+class FigureGap(Base):
+    """Something that is missing, and changes the figures from that day on."""
+
+    __tablename__ = "figure_gaps"
+    __table_args__ = (one_of("kind", FigureGapKind),)
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("exchange_accounts.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(primary_key=True)
+    asset: Mapped[str] = mapped_column(primary_key=True)
+    from_day: Mapped[date] = mapped_column(primary_key=True)
+    # The last day without a price. Empty for the other kinds.
+    to_day: Mapped[date | None]
+    # How many coins were missing. Empty for the other kinds.
+    quantity: Mapped[Decimal | None]

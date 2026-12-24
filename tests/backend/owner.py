@@ -2,7 +2,9 @@
 
 import secrets
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
 from pydantic import SecretStr
@@ -11,7 +13,15 @@ from sqlalchemy import func, select, text
 from app.core.db import Database
 from app.core.settings import AccountKind, Settings
 from app.portfolio import connection
-from app.portfolio.models import BalanceDifference, BinanceCredential, SyncRun
+from app.portfolio.models import (
+    BalanceDifference,
+    BinanceCredential,
+    Figures,
+    Lot,
+    PortfolioSnapshot,
+    SnapshotAsset,
+    SyncRun,
+)
 from stand_in import Customer, QuickWorker, StandIn
 
 
@@ -86,6 +96,44 @@ class Owner:
         (worker or self.worker).do_what_is_due()
         with self.database() as db:
             return db.scalars(select(SyncRun).order_by(SyncRun.id.desc()).limit(1)).one()
+
+    def figures(self) -> Figures:
+        """Lets the sync program bring the figures up to date."""
+        self.worker.work_out_figures()
+        with self.database() as db:
+            return db.scalars(select(Figures).order_by(Figures.account_id.desc()).limit(1)).one()
+
+    def days(self) -> list[PortfolioSnapshot]:
+        with self.database() as db:
+            return list(db.scalars(select(PortfolioSnapshot).order_by(PortfolioSnapshot.day)))
+
+    def assets(self, day: date | None = None) -> dict[str, SnapshotAsset]:
+        """On the last day, or on another one."""
+        day = day or self.days()[-1].day
+        with self.database() as db:
+            rows = db.scalars(select(SnapshotAsset).where(SnapshotAsset.day == day))
+            return {row.asset: row for row in rows}
+
+    def assert_figures_balance(self, customer: Customer) -> None:
+        """The check from section 7 of the proposal, for every day. Expects only one account."""
+        days = self.days()
+        rounding = Decimal("1e-16")
+        for day in days:
+            gained = day.value - (day.put_in - day.taken_out)
+            explained = day.realised + day.unrealised + day.rewards + day.withdrawn_gains
+            assert abs(gained - (explained - day.withdrawal_fees)) < rounding, day.day
+            assets = self.assets(day.day).values()
+            assert abs(day.value - sum(row.value for row in assets)) < rounding, day.day
+            assert abs(day.value - day.unrealised - sum(row.cost for row in assets)) < rounding
+        assert all(after.day - before.day == timedelta(days=1) for before, after in pairwise(days))
+
+        owned = {coin: customer.total(coin) for coin in customer.coins()}
+        assert {coin: row.quantity for coin, row in self.assets().items()} == owned
+        with self.database() as db:
+            left = db.execute(select(Lot.asset, func.sum(Lot.remaining)).group_by(Lot.asset))
+            assert {coin: amount for coin, amount in left if amount} == {
+                coin: amount for coin, amount in owned.items() if coin != "USDT"
+            }
 
     def history(self) -> dict[str, list[Any]]:
         """What a sync may never change once it is there."""

@@ -9,13 +9,14 @@ can do nothing else. It never places a real order from here.
 [docs/proposal.md](docs/proposal.md) is the approved plan. [docs/decisions](docs/decisions) explains
 the choices made along the way.
 
-**Built so far (Phases 1 and 2):** the database, the paper/live stamp, sign-in, the connection to
-Demo Trading or your real account, the sync of your history, and the Settings and Portfolio pages.
-The Dashboard has its design, but its figures come in Phase 3. The other seven pages open but are
-empty.
+**Built so far (Phases 1 to 3):** the database, the paper/live stamp, sign-in, the connection to Demo
+Trading or your real account, the sync of your history, and what your coins cost, earned and are
+worth. The Dashboard, Portfolio, Analytics, Transaction History and Settings pages are filled. The
+five pages of the bot open but are empty until Phase 4.
 
-**Moved to Phase 5:** checking the history of your real account, and importing a statement file from
-Binance. The layout of that file is not documented, so it needs one real file to work from.
+**Moved to Phase 5, together with your real account:** checking its history, importing a statement
+file from Binance, and correcting by hand what a deposited coin cost you. The layout of the statement
+file is not documented, so that needs one real file to work from.
 
 ## Start it
 
@@ -48,11 +49,24 @@ If Binance does not offer **Self-generated** there, choose **System-generated**.
 already have a key with a secret key**.
 
 Your history starts at that moment, with the virtual coins you have then. The app reads what is new
-every hour, for as long as `pnpm dev` runs. The Portfolio page shows your coins, and whether your
-history adds up to them.
+every hour, for as long as `pnpm dev` runs, and prices every ten seconds. The Portfolio page shows
+your coins, and whether your history adds up to them.
 
 **When you reset your virtual funds on Binance**, choose **Start again** on the Portfolio page too. A
 reset leaves no record that the app can read, so it cannot see one by itself.
+
+## Where the figures come from
+
+Everything is worked out from your history and from Binance's prices, in USDT. The oldest coins count
+as sold first, and money that you put in or take out is never a profit.
+[docs/decisions/0006-profit.md](docs/decisions/0006-profit.md) has every rule.
+
+- **"How it adds up" on the Dashboard** goes from the money you put in to what your portfolio is worth.
+  If something did not add up, it would say so there.
+- **Binance shows average costs.** So the cost of a coin and its unrealised P&L can differ from
+  Binance's own pages, while amounts and values agree.
+- **When something is missing**, such as a record that Binance does not keep, the pages say what it is
+  and which days it affects.
 
 ## Use your real account later
 
@@ -63,7 +77,8 @@ Binance.
 2. Connect it in Settings. The key comes from API Management in your real account, with **Enable
    Reading** as the only permission that is on. The app deletes a key that can do more.
 
-The first sync takes about half an hour. Demo Trading keeps its own key and history, and comes back
+The first sync takes about half an hour, and looking up old prices takes longer the more you have
+traded. The pages show how far it is. Demo Trading keeps its own key and history, and comes back
 when you remove that line.
 
 ## Commands
@@ -76,7 +91,7 @@ when you remove that line.
 | `pnpm check --quick` | The same without the browser tests |
 | `uv run bot reset-account` | Replaces your password and authenticator, and signs out everywhere |
 | `uv run bot end-sessions` | Signs out every browser |
-| `uv run bot rebuild-history` | Works out your history again from the records that were read |
+| `uv run bot rebuild-history` | Works out your history and all figures again from the records that were read |
 
 The browser tests use the Chrome installed on this computer.
 

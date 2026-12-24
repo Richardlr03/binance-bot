@@ -270,10 +270,14 @@ def test_the_portfolio(signed_in: TestClient, owner: Owner, clock: Clock, only: 
     assert (before["as_of"], before["compared_at"], before["holdings"]) == (None, None, [])
     owner.work()
     shown = signed_in.get("/api/portfolio").json()
+    # The sync does not know any prices. Those come with the figures, right after it.
+    unknown = dict.fromkeys(("price", "value", "cost", "unrealised"))
     assert [_plain(row) for row in shown["holdings"]] == [
-        {"asset": "BNB", "spot": 0, "funding": 3, "earn": 0, "in_orders": 0, "total": 3},
-        {"asset": "BTC", "spot": 0.01, "funding": 0, "earn": 0, "in_orders": 0.005, "total": 0.01},
-        {"asset": "USDT", "spot": 500, "funding": 7, "earn": 100, "in_orders": 0, "total": 607},
+        {"asset": "BNB", "spot": 0, "funding": 3, "earn": 0, "in_orders": 0, "total": 3} | unknown,
+        {"asset": "BTC", "spot": 0.01, "funding": 0, "earn": 0, "in_orders": 0.005, "total": 0.01}
+        | unknown,
+        {"asset": "USDT", "spot": 500, "funding": 7, "earn": 100, "in_orders": 0, "total": 607}
+        | unknown,
     ]
     assert [_plain(row) for row in shown["open_orders"]] == [
         {
@@ -309,11 +313,13 @@ def test_the_portfolio(signed_in: TestClient, owner: Owner, clock: Clock, only: 
     assert shown["by_hand"] == []
 
 
-def _plain(row: dict[str, str]) -> dict[str, object]:
+def _plain(row: dict[str, str | None]) -> dict[str, object]:
     """Amounts as numbers, to make the expectations above readable. The API sends exact text."""
 
-    def value(name: str, text: str) -> object:
+    def value(name: str, text: str | None) -> object:
         words = {"asset", "symbol", "side", "type", "placed_at", "name", "explanation"}
+        if text is None:
+            return None
         assert isinstance(text, str), f"{name} was sent as a number, which can lose digits"
         return text if name in words else float(text)
 

@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as insert_or_skip
 from sqlalchemy.orm import Session
 
 from app.core.clock import to_milliseconds
+from app.portfolio import figures
 from app.portfolio.models import (
     BalanceDifference,
     CoverageStatus,
@@ -124,6 +125,7 @@ def end_demo(db: Session, account_id: int) -> None:
 
     The records of what happened stay, but they do not count any more.
     """
+    figures.clear(db, account_id)
     account = db.get_one(ExchangeAccount, account_id)
     account.history_from = account.updated_at = None
     db.flush()
@@ -210,6 +212,7 @@ def _insert_events(db: Session, account_id: int, events: Sequence[tuple[int, Eve
             "raw_record_id": raw_id,
             "type": event.type,
             "symbol": event.symbol,
+            "order_id": event.order_id,
             "occurred_at": event.occurred_at,
             "origin": "binance",
             "note": event.note,
@@ -384,6 +387,7 @@ def rebuild(db: Session, account_id: int) -> int:
     """
     # Keeps a sync that is running from saving anything until this is done.
     db.execute(select(ExchangeAccount.id).where(ExchangeAccount.id == account_id).with_for_update())
+    figures.outdate(db, account_id)
     _forget_unreadable(db, account_id)
     of_binance = (Transaction.account_id == account_id) & (Transaction.origin == "binance")
     db.execute(update(Transaction).where(of_binance).values(duplicate_of=None))
@@ -430,6 +434,7 @@ class ByHand:
 
 
 def add_by_hand(db: Session, account_id: int, new: ByHand) -> int:
+    figures.outdate(db, account_id)
     transaction = Transaction(
         account_id=account_id,
         type=new.type,
@@ -450,6 +455,7 @@ def add_by_hand(db: Session, account_id: int, new: ByHand) -> int:
 
 def remove_by_hand(db: Session, account_id: int, transaction_id: int) -> bool:
     """Only entries made by hand can be removed."""
+    figures.outdate(db, account_id)
     removed = db.scalar(
         delete(Transaction)
         .where(

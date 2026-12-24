@@ -21,7 +21,7 @@ function Preview() {
       </p>
       <Frame username="example" mode="demo" onSignOut={() => undefined}>
         <Page title="Dashboard">
-          <DashboardView data={example} isConnected />
+          <DashboardView {...example} />
         </Page>
       </Frame>
     </>

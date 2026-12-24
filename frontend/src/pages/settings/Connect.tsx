@@ -183,7 +183,7 @@ function WithSecret({ onBack }: { onBack: () => void }) {
           Reading.
         </p>
       )}
-      <KeyForm hasSecret />
+      <KeyForm hasSecret onRefused={onBack} />
       <div>
         <Button onClick={onBack} className="-ml-2.5">
           Use a key pair instead
@@ -193,7 +193,13 @@ function WithSecret({ onBack }: { onBack: () => void }) {
   );
 }
 
-function KeyForm({ hasSecret = false }: { hasSecret?: boolean }) {
+function KeyForm({
+  hasSecret = false,
+  onRefused,
+}: {
+  hasSecret?: boolean;
+  onRefused?: () => void;
+}) {
   const queryClient = useQueryClient();
   const attempt = useMutation({
     mutationFn: connect,
@@ -203,12 +209,20 @@ function KeyForm({ hasSecret = false }: { hasSecret?: boolean }) {
   });
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    attempt.mutate({
-      api_key: String(form.get("api_key")),
-      ...(hasSecret ? { secret: String(form.get("secret")) } : {}),
-      code: String(form.get("code")),
-    });
+    const form = event.currentTarget;
+    const typed = new FormData(form);
+    const keys = {
+      api_key: String(typed.get("api_key")),
+      ...(hasSecret ? { secret: String(typed.get("secret")) } : {}),
+      code: String(typed.get("code")),
+    };
+    // Normally this form is gone by then, because the key is being checked. It is only still here
+    // when the key was refused at once, and then it must not keep that key.
+    const forget = () => {
+      form.reset();
+      onRefused?.();
+    };
+    attempt.mutate(keys, { onSuccess: forget });
   };
   return (
     <form onSubmit={submit} className="grid max-w-sm gap-4">

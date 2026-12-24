@@ -9,6 +9,7 @@ import {
   sidewaysOverflow,
   signIn,
 } from "./account";
+import { expectToFit, readSum } from "./figures";
 
 const connection = (page: Page) => page.getByRole("region", { name: "Binance connection" });
 
@@ -28,6 +29,20 @@ async function readNow(page: Page) {
   await expect(history.getByRole("button", { name: "Read it now" })).toBeEnabled({
     timeout: 60_000,
   });
+}
+
+/** The figures follow by themselves soon after the history. */
+async function waitForFigures(page: Page) {
+  await page.goto("/");
+  await expect(page.getByRole("main")).toContainText("Prices of", { timeout: 60_000 });
+}
+
+/** What one line of a statement says, such as "Trades". */
+function line(page: Page, pane: string, name: string) {
+  const row = page
+    .getByRole("region", { name: pane })
+    .locator("dl > div", { has: page.getByText(name, { exact: true }) });
+  return row.getByRole("definition");
 }
 
 async function disconnect(page: Page, request: APIRequestContext) {
@@ -98,12 +113,40 @@ test("Demo Trading: connecting, a trade, a reset and disconnecting", async ({ pa
     expect(await sidewaysOverflow(page)).toBe(0);
   });
 
+  await test.step("the virtual coins are money put in, not profit", async () => {
+    await waitForFigures(page);
+    const { parts, total } = await readSum(page.getByRole("region", { name: "How it adds up" }));
+    expect(parts).toBe(total);
+    await expect(line(page, "How it adds up", "Trades")).toHaveText("0");
+    await expect(line(page, "How it adds up", "Realised P&L")).toHaveText("0.00");
+    await page.goto("/transactions");
+    const transactions = page.getByRole("region", { name: "Your transactions" });
+    await expect(transactions).toContainText("1 transaction, 0.00 USDT in fees");
+    await expect(transactions).toContainText("Starting funds");
+    await expect(beginning).toContainText("What you did before is not in this list.");
+  });
+
   await test.step("a trade on a pair that the app never saw is found", async () => {
     await buyInDemoTrading(request);
     await readNow(page);
     await expect(history.getByRole("row", { name: /^Trades/ })).toContainText("2");
     await page.goto("/portfolio");
     await expect(check).toContainText("Yes. All 3 coins");
+  });
+
+  await test.step("it counts as a trade with a fee", async () => {
+    await page.goto("/");
+    await expect(line(page, "How it adds up", "Trades")).toHaveText("1", { timeout: 30_000 });
+    await expect(line(page, "How it adds up", "Fees paid")).toHaveText("0.75");
+    await page.goto("/transactions?type=trade");
+    await expect(page.getByRole("region", { name: "Your transactions" })).toContainText(
+      "1 transaction matches, 0.75 USDT in fees",
+    );
+    await page.goto("/analytics");
+    await expect(page.getByRole("region", { name: "Profit by trading pair" })).toContainText(
+      "SOLUSDT",
+    );
+    await expectToFit(page);
   });
 
   await test.step("after a reset, the history can start again", async () => {
@@ -118,6 +161,8 @@ test("Demo Trading: connecting, a trade, a reset and disconnecting", async ({ pa
     await expect(check).toContainText("Yes. Both coins", { timeout: 60_000 });
     await expect(orders).toContainText("You have none in Demo Trading.");
     await expect(check).not.toContainText("reset");
+    await waitForFigures(page);
+    await expect(line(page, "How it adds up", "Trades")).toHaveText("0");
   });
 
   await test.step("disconnecting keeps the history", async () => {
@@ -197,16 +242,124 @@ test("The real account: connecting, reading the history and disconnecting", asyn
     expect(await sidewaysOverflow(page)).toBe(0);
   });
 
-  await test.step("the Dashboard leads to what can be seen so far", async () => {
-    await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Binance is connected" })).toBeVisible();
-    await page.getByRole("main").getByRole("link", { name: "Portfolio" }).click();
+  const statement = page.getByRole("region", { name: "How it adds up" });
+  await test.step("the Dashboard says what it is all worth", async () => {
+    await waitForFigures(page);
+    const { parts, total } = await readSum(statement);
+    expect(parts).toBe(total);
+    expect(total).toBeGreaterThan(0);
+    await expect(line(page, "How it adds up", "Trades")).toHaveText("6");
+    await expect(line(page, "How it adds up", "Withdrawal fees")).toHaveText(/^\u2212/);
+    // Another day in the chart makes the statement show that day, and it still adds up.
+    await page.getByRole("slider", { name: "Portfolio value by day" }).press("PageDown");
+    await expect(statement).not.toContainText("USDT");
+    const before = await readSum(statement);
+    expect(before.parts).toBe(before.total);
+    expect(before.total).not.toBe(total);
+    await page.keyboard.press("Escape");
+    await expect(statement).toContainText("USDT");
+    await expectToFit(page);
   });
 
+  await test.step("Analytics goes from the value at the start to the value at the end", async () => {
+    await page.goto("/analytics");
+    const period = page.getByRole("region", { name: "In this period" });
+    const everything = await readSum(period);
+    expect(everything.parts).toBe(everything.total);
+    await expect(line(page, "In this period", "Value at the start")).toHaveText("0.00");
+    await expect(line(page, "In this period", "Trades")).toHaveText("6");
+    await expect(line(page, "Closed trades", "Win rate")).toContainText("%");
+
+    await page.getByRole("button", { name: "One month" }).click();
+    await expect(line(page, "In this period", "Trades")).toHaveText("0");
+    const month = await readSum(period);
+    expect(month.parts).toBe(month.total);
+    expect(month.total).toBe(everything.total);
+    // The address keeps the period, so a bookmark or a reload shows the same.
+    await page.reload();
+    await expect(line(page, "In this period", "Trades")).toHaveText("0");
+    await expect(page.getByRole("button", { name: "One month" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  await test.step("its charts can be read with the keyboard, and as tables", async () => {
+    await page.getByRole("button", { name: "Everything", exact: true }).click();
+    await expect(line(page, "In this period", "Trades")).toHaveText("6");
+    const views = page.getByRole("group", { name: "What to show" });
+    for (const view of ["Value", "Growth", "Profit"]) {
+      await views.getByRole("button", { name: view }).click();
+      const chart = page.getByRole("slider", { name: `${view} over time` });
+      await chart.press("Home");
+      await expect(chart).toHaveAttribute("aria-valuenow", "0");
+      await expect(chart).toHaveAttribute(
+        "aria-valuetext",
+        new RegExp(`20\\d\\d: ${view === "Profit" ? "Realised" : view} `),
+      );
+    }
+    await page
+      .getByRole("region", { name: "One coin over time" })
+      .getByLabel("Coin")
+      .selectOption("BTC");
+    await expect(page.getByRole("slider", { name: "BTC by day" })).toBeVisible();
+    // Each of these buttons gets another name once it was used.
+    const asTable = page.getByRole("button", { name: "Show as a table" });
+    for (let left = await asTable.count(); left > 0; left--) await asTable.first().click();
+    await expect(page.getByRole("slider")).toHaveCount(0);
+    await expect(
+      page.getByRole("region", { name: "Every day of BTC" }).getByRole("row"),
+    ).not.toHaveCount(1);
+    await expectToFit(page);
+  });
+
+  await test.step("a period without any history says so", async () => {
+    await page.goto("/analytics?from=2020-01-01&to=2020-02-01");
+    await expect(page.getByRole("alert")).toHaveText("Your history has nothing in this period.");
+    await page.getByRole("button", { name: "Everything", exact: true }).click();
+    await expect(page.getByRole("region", { name: "In this period" })).toBeVisible();
+  });
+
+  await test.step("the transactions can be filtered and searched", async () => {
+    await page.goto("/transactions");
+    const transactions = page.getByRole("region", { name: "Your transactions" });
+    await expect(transactions).toContainText(/^\d+ transactions, [\d.]+ USDT in fees/);
+    const all = (await transactions.innerText()).split(",")[0] ?? "";
+    await expectToFit(page);
+
+    await page.getByRole("combobox", { name: "Type" }).selectOption({ label: "Convert (1)" });
+    await expect(transactions).toContainText("1 transaction matches");
+    await expect(transactions).toContainText("0.00312");
+    await expect(page).toHaveURL(/\?type=convert$/);
+    await page.getByRole("searchbox").fill("nothing like this");
+    await expect(transactions).toContainText("No transaction matches.");
+    await transactions.getByRole("button", { name: "Show everything" }).click();
+    await expect(transactions).toContainText(all);
+    await expect(page.getByRole("searchbox")).toHaveValue("");
+
+    await page.getByRole("searchbox").fill("launchpool");
+    await expect(transactions).toContainText("1 transaction matches");
+    await expect(transactions).toContainText("42");
+  });
+
+  await test.step("the orders have a list of their own", async () => {
+    await page.getByRole("button", { name: "Orders", exact: true }).click();
+    const orders = page.getByRole("region", { name: "Your orders" });
+    await expect(orders).toContainText("No order matches.");
+    await orders.getByRole("button", { name: "Show everything" }).click();
+    await expect(orders).toContainText("6 orders");
+    await page.getByRole("combobox", { name: "Status" }).selectOption("Open");
+    await expect(orders).toContainText("1 order matches");
+    await expect(orders.getByText("0.005 of 0.02").filter({ visible: true })).toBeVisible();
+    await expectToFit(page);
+  });
+
+  await page.goto("/portfolio");
   const check = page.getByRole("region", { name: "Does your history add up?" });
   await test.step("the Portfolio shows the coins and the one thing that is missing", async () => {
     const coins = page.getByRole("region", { name: "Your coins" });
     await expect(coins.getByText("BTC", { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(coins).toContainText(/[\d,]+\.\d\d USDT in total/);
     await expect(check).toContainText(/\d+ of the \d+ coins in your history add up/);
     await expect(check.getByText("+50").filter({ visible: true })).toBeVisible();
     await expect(page.getByRole("region", { name: "What Binance cannot supply" })).toContainText(
@@ -216,7 +369,7 @@ test("The real account: connecting, reading the history and disconnecting", asyn
       "about 12.50 USDT",
     );
     await expect(page.getByRole("region", { name: "Open orders" })).toContainText("Sell, limit");
-    expect(await sidewaysOverflow(page)).toBe(0);
+    await expectToFit(page);
   });
 
   await test.step("an entry by hand fills the gap, and can be removed again", async () => {

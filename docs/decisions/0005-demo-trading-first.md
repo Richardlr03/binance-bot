@@ -41,8 +41,8 @@ that moment.
 - **Older trades are kept but do not count.** They are part of the balance already.
 - **After a reset, you start the history again**, on the Portfolio page. The app cannot tell a reset
   from a trade that it has not found, so it asks instead of deciding for you.
-- **The coins at the beginning will count as money put in**, at the market price of that moment. So
-  they will not look like a profit in Phase 3.
+- **The coins at the beginning count as money put in**, at the market price of that moment. So they
+  are not a profit.
 
 Two other ways were left out. Working the first balance out backwards from old trades gives wrong
 figures after a reset, without any sign of it. Correcting differences automatically would hide every

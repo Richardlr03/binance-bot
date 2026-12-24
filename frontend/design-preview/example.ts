@@ -1,7 +1,7 @@
 // Made-up figures for judging the design and for browser tests. They are never part of the app:
 // only design-preview.html uses them, and the normal build leaves that page out.
 import { Decimal } from "decimal.js";
-import type { DashboardData, DaySummary, Holding } from "../src/api/dashboard";
+import type { Dashboard, DaySummary, Holding } from "../src/api/dashboard";
 
 const DAYS = 420;
 const LAST_DAY = Date.UTC(2026, 11, 22);
@@ -56,40 +56,60 @@ function makeDays(): DaySummary[] {
       overall_return: value.minus(putIn).div(putIn).toFixed(8),
       fees_paid: fees.toFixed(8),
       trades,
+      complete: true,
     });
   }
   return days;
 }
 
 const COINS = [
-  { symbol: "BTC", name: "Bitcoin", price: "93412.50", weight: 0.394, gain: 0.52, places: 5 },
-  { symbol: "ETH", name: "Ethereum", price: "3240.18", weight: 0.248, gain: 0.31, places: 4 },
-  { symbol: "USDT", name: "Tether", price: "1", weight: 0.18, gain: 0, places: 2 },
-  { symbol: "SOL", name: "Solana", price: "187.35", weight: 0.123, gain: -0.11, places: 3 },
-  { symbol: "BNB", name: "BNB", price: "872.30", weight: 0.041, gain: 0.2, places: 3 },
-  { symbol: "PEPE", name: "Pepe", price: "0.00001184", weight: 0.014, gain: 0.08, places: 0 },
+  { asset: "BTC", price: "93412.50", weight: 0.394, gain: 0.52, places: 5 },
+  { asset: "ETH", price: "3240.18", weight: 0.248, gain: 0.31, places: 4 },
+  { asset: "USDT", price: "1", weight: 0.18, gain: 0, places: 2 },
+  { asset: "SOL", price: "187.35", weight: 0.123, gain: -0.11, places: 3 },
+  { asset: "BNB", price: "872.30", weight: 0.041, gain: 0.2, places: 3 },
+  { asset: "PEPE", price: "0.00001184", weight: 0.014, gain: 0.08, places: 0 },
 ];
 
 function makeHoldings(today: DaySummary): Holding[] {
   return COINS.map((coin) => {
     const value = new Decimal(today.portfolio_value).times(coin.weight);
+    const unrealised = new Decimal(today.unrealised).times(coin.gain);
     return {
-      symbol: coin.symbol,
-      name: coin.name,
+      asset: coin.asset,
       quantity: value.div(coin.price).toFixed(coin.places),
       price: coin.price,
       value: value.toFixed(8),
-      unrealised: new Decimal(today.unrealised).times(coin.gain).toFixed(8),
+      cost: value.minus(unrealised).toFixed(8),
+      unrealised: unrealised.toFixed(8),
       share: String(coin.weight),
     };
   });
 }
 
-export function makeExample(): DashboardData {
+export function makeExample(): { data: Dashboard; days: DaySummary[] } {
   const days = makeDays();
   const today = days.at(-1);
   if (!today) throw new Error("The example has no days");
   const holdings = makeHoldings(today);
-  const available = holdings.find((holding) => holding.symbol === "USDT")?.value ?? "0";
-  return { days, holdings, available };
+  const now = `${today.day}T09:00:00Z`;
+  return {
+    days,
+    data: {
+      figures: {
+        up_to_date: true,
+        as_of: now,
+        worked_out_at: now,
+        prices_done: 0,
+        prices_total: null,
+        error: null,
+      },
+      today,
+      prices_at: now,
+      holdings,
+      available: holdings.find((holding) => holding.asset === "USDT")?.value ?? "0",
+      missing: [],
+      mismatch: null,
+    },
+  };
 }

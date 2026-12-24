@@ -9,10 +9,13 @@ that it does not have.
 
 import hmac
 import json
+import math
+import random
 import threading
 from base64 import b64decode
+from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -29,6 +32,9 @@ from app.core.settings import AccountKind
 from app.portfolio.worker import Worker
 
 DAY = timedelta(days=1)
+MILLISECOND = timedelta(milliseconds=1)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+UNITS = {"1m": timedelta(minutes=1), "1d": DAY}
 type Row = dict[str, Any]
 
 
@@ -465,6 +471,26 @@ def _nothing() -> list[Decimal]:
     return [Decimal(0), Decimal(0)]
 
 
+@dataclass
+class Course:
+    """How the price of a pair went: each price counts until the next one."""
+
+    steps: list[tuple[datetime, Decimal]]
+    # When the pair stopped trading.
+    ends_at: datetime | None = None
+
+    def at(self, moment: datetime) -> Decimal:
+        """The first price also counts for the beginning of its own candle."""
+        passed = bisect_right(self.steps, moment, key=lambda step: step[0])
+        return self.steps[max(passed - 1, 0)][1]
+
+    def candle(self, opens_at: datetime, unit: timedelta) -> list[Any]:
+        closes_at = min(opens_at + unit, self.ends_at or datetime.max.replace(tzinfo=UTC))
+        first, last = self.at(opens_at), self.at(closes_at - MILLISECOND)
+        prices = [f"{price:f}" for price in (first, max(first, last), min(first, last), last)]
+        return [ms(opens_at), *prices, "1", ms(closes_at) - 1, "1", 1, "1", "1", "0"]
+
+
 READ_ONLY = {
     "ipRestrict": False,
     "createTime": 1_600_000_000_000,
@@ -488,6 +514,7 @@ class StandIn:
     def __init__(self, now: Callable[[], datetime]) -> None:
         self._now = now
         self.pairs: dict[str, tuple[str, str, str]] = {}
+        self.courses: dict[str, Course] = {}
         self.customers: dict[str, Customer] = {}
         self.violations: list[str] = []
         self.hosts: set[str] = set()
@@ -505,6 +532,14 @@ class StandIn:
     def add_pair(self, base: str, quote: str, status: str = "TRADING") -> tuple[str, str]:
         self.pairs[base + quote] = (base, quote, status)
         return base, quote
+
+    def set_prices(
+        self, pair: tuple[str, str], steps: Mapping[datetime, str], ends_at: datetime | None = None
+    ) -> None:
+        """The pair is traded from the first of these moments on."""
+        self.courses["".join(pair)] = Course(
+            [(since, Decimal(price)) for since, price in sorted(steps.items())], ends_at
+        )
 
     def add_customer(
         self,
@@ -571,6 +606,10 @@ class StandIn:
                     for symbol, (base, quote, status) in self.pairs.items()
                 ]
             }
+        if path == "/api/v3/klines":
+            return self._candles(params)
+        if path == "/api/v3/ticker/price":
+            return self._latest_prices(params)
         customer = self._customer(kind, request, query, params)
         if path == "/sapi/v1/account/apiRestrictions":
             return customer.permissions
@@ -588,6 +627,41 @@ class StandIn:
         if answer is None:
             raise self._violation(f"unknown request {path}")
         return answer(customer, params)
+
+    def _candles(self, params: dict[str, str]) -> list[list[Any]]:
+        """Also of a pair that stopped trading. A minute without any trade has a candle as well."""
+        symbol, unit, limit = params["symbol"], UNITS[params["interval"]], int(params["limit"])
+        if symbol not in self.pairs:
+            raise Refusal(400, -1121, "Invalid symbol.")
+        if not 1 <= limit <= 1000 or ("startTime" in params) == ("endTime" in params):
+            raise self._violation(f"candles of {symbol} with {params}")
+        course = self.courses.get(symbol)
+        if course is None:
+            return []
+        begins_at = _floor(course.steps[0][0], unit)
+        latest = _floor(min(course.ends_at or self.now(), self.now()) - MILLISECOND, unit)
+        if "startTime" in params:
+            asked = _moment(params["startTime"])
+            first = max(begins_at, _floor(asked + unit - MILLISECOND, unit))
+        else:
+            latest = min(latest, _floor(_moment(params["endTime"]), unit))
+            first = max(begins_at, latest - (limit - 1) * unit)
+        found = max((latest - first) // unit + 1, 0)
+        return [course.candle(first + step * unit, unit) for step in range(min(found, limit))]
+
+    def _latest_prices(self, params: dict[str, str]) -> list[Row]:
+        symbols = json.loads(params["symbols"]) if "symbols" in params else list(self.pairs)
+        if any(symbol not in self.pairs for symbol in symbols):
+            raise Refusal(400, -1121, "Invalid symbol.")
+        return [
+            {
+                "symbol": symbol,
+                "price": f"{self.courses[symbol].at(self.now()):f}"
+                if symbol in self.courses
+                else "0.00000000",
+            }
+            for symbol in symbols
+        ]
 
     def _customer(
         self, kind: AccountKind, request: httpx2.Request, query: str, params: dict[str, str]
@@ -724,6 +798,14 @@ class StandIn:
         return _paged(rows, params)
 
 
+def _moment(value: str) -> datetime:
+    return EPOCH + timedelta(milliseconds=int(value))
+
+
+def _floor(moment: datetime, unit: timedelta) -> datetime:
+    return moment - (moment - EPOCH) % unit
+
+
 def _paged(rows: list[Row], params: dict[str, str]) -> Row:
     size = int(params["size"])
     skip = (int(params["current"]) - 1) * size
@@ -790,6 +872,90 @@ def live_a_little(me: Customer, stand_in: StandIn, now: datetime) -> None:
     me.withdraw("USDT", "1000", "1", start + 21 * DAY)
     me.withdraw("BTC", "0.01", "0.0001", start + 22 * DAY, status=1)
     me.bank("withdrawal", "EUR", "28.49", "1.5", start + 23 * DAY)
+
+
+def move_prices(stand_in: StandIn, now: datetime, days: int = 420) -> None:
+    """A price for every pair, that goes up and down over the weeks and a little every day.
+
+    A pair that Binance has stopped has none during the last month.
+    """
+    typical = {
+        "BNBUSDT": "600",
+        "BTCUSDT": "95000",
+        "ETHBTC": "0.035",
+        "EURUSDT": "1.08",
+        "NEWUSDT": "2.5",
+        "OLDUSDT": "0.12",
+        "SOLUSDT": "150",
+        "USDCUSDT": "0.9998",
+        "币安人生USDT": "0.0001",
+    }
+    start = _floor(now, DAY) - days * DAY
+    for number, (symbol, (base, quote, status)) in enumerate(sorted(stand_in.pairs.items())):
+        middle = Decimal(typical[symbol])
+        size = 0.0002 if symbol == "USDCUSDT" else 0.2
+        steps = {}
+        for step in range(days * 4):
+            wave = math.sin(step / 90 + number) + 0.2 * math.sin(step * 1.7 + number)
+            price = middle * Decimal(str(round(1 + size * wave, 6)))
+            steps[start + step * DAY / 4] = f"{price:.8f}"
+        ends_at = now - 30 * DAY if status == "BREAK" else None
+        stand_in.set_prices((base, quote), steps, ends_at)
+
+
+def live_wildly(me: Customer, stand_in: StandIn, now: datetime, seed: int) -> int:
+    """Two months in which anything can happen. Binance loses some records, and this counts them."""
+    chance = random.Random(seed)  # noqa: S311 (nothing secret)
+    pairs = [
+        stand_in.add_pair(*pair) for pair in (("BTC", "USDT"), ("SOL", "USDT"), ("ETH", "BTC"))
+    ]
+    move_prices(stand_in, now)
+    me.deposit("USDT", "50000", now - 60 * DAY)
+    lost = 0
+    for step in range(120):
+        known = {path: len(found) for path, found in me.lists.items()}
+        at = now - 59 * DAY + step * timedelta(hours=11, minutes=chance.randint(0, 40))
+        _anything(me, stand_in, pairs, chance, at)
+        if chance.random() < 0.08:
+            for path, found in me.lists.items():
+                lost += len(found[known.get(path, 0) :])
+                del found[known.get(path, 0) :]
+    return lost
+
+
+def _anything(
+    me: Customer,
+    stand_in: StandIn,
+    pairs: Sequence[tuple[str, str]],
+    chance: random.Random,
+    at: datetime,
+) -> None:
+    coins = ("USDT", "BTC", "SOL", "ETH", "BNB")
+
+    def part_of(coin: str) -> str:
+        return f"{me.spot[coin][0] * chance.randint(1, 99) / 100:.6f}"
+
+    what = chance.choice(["trade", "trade", "trade", "convert", "deposit", "withdrawal", "reward"])
+    coin = chance.choice(coins)
+    amount = part_of(coin)
+    if what == "deposit":
+        me.deposit(coin, f"{chance.randint(1, 300) / 100}", at)
+    elif what == "reward":
+        me.reward(coin, f"{chance.randint(1, 99) / 1000}", at)
+    elif what == "withdrawal" and Decimal(amount) > Decimal("0.1"):
+        me.withdraw(coin, amount, "0.0001", at)
+    elif what == "convert" and Decimal(amount) > 0:
+        other = chance.choice([name for name in coins if name != coin])
+        me.convert((amount, coin), (f"{chance.randint(1, 900) / 100}", other), at)
+    elif what == "trade":
+        base, quote = pair = chance.choice(pairs)
+        price = f"{stand_in.courses[base + quote].at(at):.4f}"
+        fee = ("0.0001" if me.spot["BNB"][0] > Decimal("0.01") else "0", "BNB")
+        side = "SELL" if me.spot[base][0] > 0 and chance.random() < 0.5 else "BUY"
+        most = Decimal(part_of(base if side == "SELL" else quote))
+        quantity = f"{most if side == 'SELL' else most / Decimal(price):.6f}"
+        if Decimal(quantity) > 0:
+            me.trade(pair, side, quantity, price, at, fee)
 
 
 class QuickWorker(Worker):

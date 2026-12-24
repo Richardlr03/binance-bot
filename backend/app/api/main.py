@@ -8,7 +8,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.api import binance_routes, portfolio_routes, session_routes, status_routes
+from app.api import (
+    activity_routes,
+    binance_routes,
+    performance_routes,
+    portfolio_routes,
+    session_routes,
+    status_routes,
+)
 from app.api.deps import refuse_other_sites
 from app.core.db import make_database, make_engine
 from app.core.settings import Settings, load_settings
@@ -39,7 +46,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.database = make_database(engine)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
-    for routes in (session_routes, status_routes, binance_routes, portfolio_routes):
+    for routes in (
+        session_routes,
+        status_routes,
+        binance_routes,
+        portfolio_routes,
+        performance_routes,
+        activity_routes,
+    ):
         app.include_router(routes.public)
         app.include_router(routes.private)
 

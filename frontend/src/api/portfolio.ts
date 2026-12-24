@@ -1,6 +1,6 @@
 // Amounts are text, so that nothing is lost on the way.
 import { queryOptions } from "@tanstack/react-query";
-import { ApiError, request } from "./client";
+import { request, requestIfThere } from "./client";
 
 export interface Holding {
   asset: string;
@@ -10,6 +10,12 @@ export interface Holding {
   /** The part of Spot that is locked in open orders. */
   in_orders: string;
   total: string;
+  /** In USDT, like the ones below. Null when Binance has no price, and until it was read. */
+  price: string | null;
+  value: string | null;
+  /** What you paid for all of it. Null while the figures do not include all of it yet. */
+  cost: string | null;
+  unrealised: string | null;
 }
 
 export interface OpenOrder {
@@ -79,14 +85,7 @@ export interface Portfolio {
 /** Null means that no account was ever connected. */
 export const portfolioQuery = queryOptions({
   queryKey: ["portfolio"],
-  queryFn: async (): Promise<Portfolio | null> => {
-    try {
-      return await request<Portfolio>("GET", "/api/portfolio");
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) return null;
-      throw error;
-    }
-  },
+  queryFn: () => requestIfThere<Portfolio>("/api/portfolio"),
   refetchInterval: 10_000,
 });
 

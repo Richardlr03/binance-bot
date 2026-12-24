@@ -6,7 +6,7 @@ repeat, so it tries again by itself when Binance is busy or cannot be reached.
 
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -74,12 +74,14 @@ class Binance:
         pacer: Pacer,
         now: Callable[[], datetime],
         key: ApiKey | None = None,
+        retry_after: Sequence[int] = RETRY_AFTER,
     ) -> None:
         self._account = account
         self._http = http
         self._pacer = pacer
         self._now = now
         self._key = key
+        self._retry_after = retry_after
         # How far Binance's clock is ahead of this computer's. Unknown until it is measured.
         self._ahead: timedelta | None = None
 
@@ -93,15 +95,15 @@ class Binance:
             try:
                 return self._ask(endpoint, params)
             except Unreachable:
-                if tries == len(RETRY_AFTER):
+                if tries == len(self._retry_after):
                     raise
-                self._pacer.rest(RETRY_AFTER[tries])
+                self._pacer.rest(self._retry_after[tries])
                 # After a break, or after this computer slept, the clocks can differ again.
                 self._ahead = None
             except SlowDown as problem:
                 # Binance says how long to wait, but that has been seen to be zero.
                 self._pacer.pause(max(problem.seconds, 60 * 2**tries))
-                if tries == len(RETRY_AFTER):
+                if tries == len(self._retry_after):
                     raise
             tries += 1
 

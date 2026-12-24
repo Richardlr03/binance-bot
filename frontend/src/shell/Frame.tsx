@@ -145,7 +145,13 @@ export function Page({
   );
 }
 
-/** Panes meet edge to edge, like the windows of a trading terminal. */
+/** Most answers come at once, so it only dims after a moment. */
+const DIM = "in-aria-busy:*:opacity-50 in-aria-busy:*:transition-opacity in-aria-busy:*:delay-200";
+
+/**
+ * Panes meet edge to edge, like the windows of a trading terminal. What is in them is dimmed inside
+ * something with `aria-busy`, which still shows the last answer while a new one is on its way.
+ */
 export function Pane({ className = "", ...rest }: React.ComponentProps<"section">) {
-  return <section className={`min-w-0 bg-pane px-4 py-5 lg:px-6 ${className}`} {...rest} />;
+  return <section className={`min-w-0 bg-pane px-4 py-5 lg:px-6 ${DIM} ${className}`} {...rest} />;
 }

@@ -5,12 +5,15 @@ from datetime import datetime
 from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request
+from sqlalchemy.orm import Session
 
 from app.core import accounts, sessions
 from app.core.clock import utc_now
 from app.core.db import Database
 from app.core.sessions import SignedIn
 from app.core.settings import Settings
+from app.portfolio.connection import current_account
+from app.portfolio.models import ExchangeAccount
 
 # Browsers refuse a cookie named __Host- unless it is Secure and was set by this exact site.
 SESSION_COOKIE = "__Host-session"
@@ -33,6 +36,14 @@ def get_database(request: Request) -> Database:
 CurrentSettings = Annotated[Settings, Depends(get_settings)]
 CurrentDatabase = Annotated[Database, Depends(get_database)]
 Now = Annotated[datetime, Depends(utc_now)]
+
+
+def require_account(db: Session, settings: Settings) -> ExchangeAccount:
+    """The connected account, or the last one that was: its history stays."""
+    account = current_account(db, settings.binance_account)
+    if account is None:
+        raise HTTPException(409, "Binance is not connected.")
+    return account
 
 
 def refuse_other_sites(request: Request, settings: CurrentSettings) -> None:

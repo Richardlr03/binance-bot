@@ -34,7 +34,7 @@ from app.portfolio import worker as sync_program
 from app.portfolio.streams import Source
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "backend"))
-from stand_in import Customer, QuickWorker, StandIn, live_a_little
+from stand_in import Customer, QuickWorker, StandIn, live_a_little, move_prices
 
 SERVER = "test:test@127.0.0.1:5434"
 
@@ -191,15 +191,18 @@ def main() -> None:
     set_up_logging()
     # The clock jumps, so the sync program has to show more often that it is running.
     sync_program.SEEN_EVERY = 1
+    sync_program.PRICES_EVERY = 1
     shorten_history()
     stand_in = StandIn(clock.now)
-    stand_in.add_pair("BTC", "USDT")
-    stand_in.add_pair("SOL", "USDT")
+    # The first two are traded. The others are only the way from a coin to its price in USDT.
+    for coin in ("BTC", "SOL", "BNB", "EUR", "NEW"):
+        stand_in.add_pair(coin, "USDT")
     program = SyncProgram(lambda: QuickWorker(settings, engine, http=stand_in.http, now=clock.now))
 
     app = create_app(settings)
     app.dependency_overrides[utc_now] = clock.now
     add_stand_in(app, stand_in, clock, settings, program)
+    move_prices(stand_in, clock.now())
     uvicorn.run(app, host="127.0.0.1", port=8100, log_config=None)
 
 

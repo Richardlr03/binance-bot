@@ -59,15 +59,26 @@ test("signing in, opening every page and signing out", async ({ page, context, r
     });
   }
 
-  await test.step("the Dashboard says that Binance is not connected", async () => {
-    await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Binance is not connected" })).toBeVisible();
-    await expect(page.getByText("There are no holdings to show yet.")).toBeVisible();
+  await test.step("before the first connection, the pages say what to do", async () => {
+    // Other tests may have connected an account before, so this answer is a made-up one.
+    const answers = ["/api/dashboard", "/api/portfolio", "/api/transactions/choices"];
+    for (const address of answers) {
+      await page.route(address, (route) =>
+        route.fulfill({ status: 409, json: { detail: "Binance was never connected." } }),
+      );
+    }
+    for (const [, path] of PAGES.slice(0, 4)) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { name: "Binance is not connected" })).toBeVisible();
+      await page.getByRole("main").getByRole("link", { name: "Settings" }).click();
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
+    }
+    for (const address of answers) await page.unroute(address);
   });
 
   await test.step("signing out ends the session", async () => {
     await openMenuOnPhone(page);
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Sign in to Binance bot" })).toBeVisible();
     await page.goto("/orders");
     await expect(page.getByRole("heading", { name: "Sign in to Binance bot" })).toBeVisible();

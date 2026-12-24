@@ -1,9 +1,19 @@
 import type { OpenOrder } from "../../api/portfolio";
 import { formatMoment } from "../../lib/dates";
-import { formatPrice, formatQuantity, isZero } from "../../lib/money";
+import { formatQuantity, isZero } from "../../lib/money";
 import { Pane } from "../../shell/Frame";
+import { type Column, Line, Table } from "../../ui/Table";
 
-const NUMBER = "py-2 pl-6 text-right whitespace-nowrap";
+const COLUMNS: Column<OpenOrder>[] = [
+  { name: "Order", show: (order) => <Name order={order} /> },
+  { name: "Price", show: price },
+  { name: "Amount", show: ({ quantity }) => formatQuantity(quantity) },
+  { name: "Filled", show: ({ executed_quantity: filled }) => formatQuantity(filled) },
+  {
+    name: "Placed",
+    show: ({ placed_at: at }) => <span className="text-muted">{formatMoment(at)}</span>,
+  },
+];
 
 export function OpenOrders({ orders, place }: { orders: OpenOrder[]; place: string }) {
   return (
@@ -14,50 +24,37 @@ export function OpenOrders({ orders, place }: { orders: OpenOrder[]; place: stri
       {orders.length === 0 ? (
         <p className="text-muted">You have none {place}.</p>
       ) : (
-        <>
-          <table className="hidden w-full md:table">
-            <thead className="text-small text-muted">
-              <tr>
-                <th className="py-2 text-left font-normal">Order</th>
-                <th className={`${NUMBER} font-normal`}>Price</th>
-                <th className={`${NUMBER} font-normal`}>Amount</th>
-                <th className={`${NUMBER} font-normal`}>Filled</th>
-                <th className={`${NUMBER} font-normal`}>Placed</th>
-              </tr>
-            </thead>
-            <tbody>
-              {orders.map((order) => (
-                <tr key={identity(order)} className="border-t border-rule">
-                  <th scope="row" className="py-2 text-left font-normal">
-                    <span className="font-medium">{order.symbol}</span> {kind(order)}
-                  </th>
-                  <td className={NUMBER}>{price(order)}</td>
-                  <td className={NUMBER}>{formatQuantity(order.quantity)}</td>
-                  <td className={NUMBER}>{formatQuantity(order.executed_quantity)}</td>
-                  <td className={`${NUMBER} text-muted`}>{formatMoment(order.placed_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <ul className="md:hidden">
-            {orders.map((order) => (
-              <li key={identity(order)} className="border-t border-rule py-2.5">
-                <div className="flex justify-between gap-4">
-                  <span>
-                    <span className="font-medium">{order.symbol}</span> {kind(order)}
+        <Table
+          columns={COLUMNS}
+          rows={orders}
+          keyOf={identity}
+          narrow={(order) => (
+            <>
+              <Line
+                left={
+                  <span className="font-medium">
+                    <Name order={order} />
                   </span>
-                  <span>{price(order)}</span>
-                </div>
-                <p className="text-small text-muted">
-                  {formatQuantity(order.executed_quantity)} of {formatQuantity(order.quantity)}{" "}
-                  filled, placed {formatMoment(order.placed_at)}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </>
+                }
+                right={price(order)}
+              />
+              <p className="text-small text-muted">
+                {formatQuantity(order.executed_quantity)} of {formatQuantity(order.quantity)}{" "}
+                filled, placed {formatMoment(order.placed_at)}
+              </p>
+            </>
+          )}
+        />
       )}
     </Pane>
+  );
+}
+
+function Name({ order }: { order: OpenOrder }) {
+  return (
+    <>
+      {order.symbol} <span className="font-normal">{kind(order)}</span>
+    </>
   );
 }
 
@@ -71,10 +68,15 @@ export function kind({ side, type }: Pick<OpenOrder, "side" | "type">): string {
   return `${side.charAt(0)}${side.slice(1).toLowerCase()}, ${words}`;
 }
 
+interface Prices {
+  price: string | null;
+  stop_price: string | null;
+}
+
 /** A market order has no price of its own, and a stop order has one more. */
-export function price({ price: limit, stop_price: stop }: OpenOrder): string {
+export function price({ price: limit, stop_price: stop }: Prices): string {
   const parts = [];
-  if (!isZero(limit)) parts.push(formatPrice(limit));
-  if (!isZero(stop)) parts.push(`stop at ${formatPrice(stop)}`);
+  if (limit && !isZero(limit)) parts.push(formatQuantity(limit, 2));
+  if (stop && !isZero(stop)) parts.push(`stop at ${formatQuantity(stop, 2)}`);
   return parts.join(", ") || "Market price";
 }

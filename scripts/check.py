@@ -26,15 +26,24 @@ COMPOSE = [
 
 type Check = tuple[str, list[str], Path]
 
-SYNC, DEMO = "tests/backend/test_sync.py", "tests/backend/test_demo.py"
+# The slow tests in parts of about the same length, so that they can run next to each other.
+PARTS = {
+    "sync": ["sync"],
+    "figures": ["figures"],
+    "pages": ["performance", "activity"],
+    "Demo Trading": ["demo"],
+}
+SLOW = {part: [f"tests/backend/test_{name}.py" for name in names] for part, names in PARTS.items()}
 TOGETHER: list[Check] = [
     ("Python style", ["ruff", "check", "."], ROOT),
     ("Python layout", ["ruff", "format", "--check", "."], ROOT),
     ("Python types", ["mypy"], ROOT),
-    # In parts, because these two take about as long to test as everything else together.
-    ("Python tests, sync", ["pytest", SYNC], ROOT),
-    ("Python tests, Demo Trading", ["pytest", DEMO], ROOT),
-    ("Python tests, the rest", ["pytest", f"--ignore={SYNC}", f"--ignore={DEMO}"], ROOT),
+    *((f"Python tests, {part}", ["pytest", *files], ROOT) for part, files in SLOW.items()),
+    (
+        "Python tests, the rest",
+        ["pytest", *(f"--ignore={file}" for files in SLOW.values() for file in files)],
+        ROOT,
+    ),
     ("Leaked secrets", ["python", "scripts/check_secrets.py"], ROOT),
     ("Dashboard style", ["pnpm", "lint"], FRONTEND),
     ("Dashboard types", ["pnpm", "types"], FRONTEND),

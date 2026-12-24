@@ -1,7 +1,8 @@
 """The sync program, which is the only part of the app that contacts Binance.
 
 It runs next to the web API and takes its work from the database: a key to check, a sync that you
-asked for, or the next one on the schedule.
+asked for, or the next one on the schedule. After that it works out the figures again. A second
+thread keeps the current prices fresh.
 """
 
 import logging
@@ -22,9 +23,11 @@ from app.binance.limits import Pacer
 from app.core.clock import utc_now
 from app.core.db import make_database
 from app.core.settings import WorkerSettings
+from app.portfolio import figures
 from app.portfolio.checks import KeyChecker
-from app.portfolio.connection import current_credential, request_sync
+from app.portfolio.connection import current_account, current_credential, request_sync
 from app.portfolio.models import BinanceCredential, Program, SyncJob, SyncRun
+from app.portfolio.refresh import Refresher
 from app.portfolio.report import last_run, next_sync
 from app.portfolio.sync import MISTAKE, Run, RunStopped, carry_out
 
@@ -35,8 +38,15 @@ NAME = "sync"
 LOCK = 7_146_302_118
 SEEN_EVERY = 10
 LOOK_EVERY = 1
+PRICES_EVERY = 10
 # After a new key could not be checked.
 RETRY_CHECK = timedelta(seconds=30)
+# After the figures could not be worked out, because of Binance or because of this app.
+RETRY_FIGURES = timedelta(minutes=1)
+RETRY_AFTER_MISTAKE = timedelta(minutes=10)
+MISTAKE_IN_FIGURES = (
+    "This app made a mistake while working out your figures. The details are in its log."
+)
 
 
 class AlreadyRunning(Exception):
@@ -58,17 +68,15 @@ class Worker:
         self._now = now
         self._sync_every = settings.sync_every
         self._stopping = threading.Event()
-        # Set when the current sync must end: you disconnected, or the program stops.
+        # Set when the current work must end: you disconnected, or the program stops.
         self._interrupted = threading.Event()
         self._check_again_at: datetime | None = None
+        self._figures_again_at: datetime | None = None
+        http, pacer = http or new_http(), Pacer(time.monotonic, self._wait)
         self._checker = KeyChecker(
-            self._kind,
-            self._database,
-            settings.sealing_private_key,
-            http or new_http(),
-            Pacer(time.monotonic, self._wait),
-            now,
+            self._kind, self._database, settings.sealing_private_key, http, pacer, now
         )
+        self._refresher = Refresher(self._kind, self._database, http, pacer, now)
 
     def run(self) -> None:
         """Works until `stop` is called. A database that is away for a moment does not end it."""
@@ -103,15 +111,22 @@ class Worker:
         started_at = self._now()
         self._show_that_it_runs(started_at)
         done = threading.Event()
-        heart = threading.Thread(target=self._keep_showing, args=(started_at, done), daemon=True)
-        heart.start()
+        helpers = [
+            threading.Thread(target=self._keep_showing, args=(started_at, done), daemon=True),
+            threading.Thread(target=self._keep_prices_fresh, args=(done,), daemon=True),
+        ]
+        for helper in helpers:
+            helper.start()
         try:
             while not self._stopping.is_set():
                 self.do_what_is_due()
+                self.work_out_figures()
                 self._stopping.wait(LOOK_EVERY)
         finally:
             done.set()
-            heart.join()
+            self._interrupted.set()
+            for helper in helpers:
+                helper.join()
 
     def do_what_is_due(self) -> None:
         if not self._stopping.is_set():
@@ -219,6 +234,62 @@ class Worker:
                     .where(SyncJob.run_id == run_id, SyncJob.status.in_(("waiting", "running")))
                     .values(status="stopped", finished_at=now)
                 )
+
+    def work_out_figures(self) -> None:
+        """Only when something has changed. Also after you disconnected, for entries by hand."""
+        if self._figures_again_at is not None and self._now() < self._figures_again_at:
+            return
+        with self._database() as db:
+            account = current_account(db, self._kind)
+        if account is None:
+            return
+        try:
+            self._refresher.figures(account.id, self._let_others_go_first)
+            self._figures_again_at = None
+            return
+        except RunStopped:
+            return
+        except BinanceProblem as error:
+            problem, pause = str(error), RETRY_FIGURES
+        except OperationalError:
+            raise
+        except Exception:
+            logger.exception("Working out the figures failed")
+            problem, pause = MISTAKE_IN_FIGURES, RETRY_AFTER_MISTAKE
+        self._figures_again_at = self._now() + pause
+        with self._database.begin() as db:
+            figures.note_problem(db, account.id, problem)
+
+    def _let_others_go_first(self) -> None:
+        """Reading old prices can take minutes. A new key or a sync does not wait for that."""
+        with self._database() as db:
+            credential = current_credential(db, self._kind)
+            if credential is None:
+                return
+            run = last_run(db, credential.account_id) if credential.account_id else None
+            if credential.status == "checking" or (run is not None and run.status == "waiting"):
+                raise RunStopped
+
+    def refresh_prices(self) -> None:
+        with self._database() as db:
+            credential = current_credential(db, self._kind)
+        if credential is None or credential.account_id is None:
+            return
+        try:
+            self._refresher.prices(credential.account_id)
+        except RunStopped:
+            pass
+        except BinanceProblem as problem:
+            logger.warning("The current prices could not be read. %s", problem)
+
+    def _keep_prices_fresh(self, done: threading.Event) -> None:
+        while not done.wait(PRICES_EVERY):
+            try:
+                self.refresh_prices()
+            except OperationalError:
+                logger.warning("The database cannot be reached.")
+            except Exception:
+                logger.exception("Reading the current prices failed")
 
     def _show_that_it_runs(self, started_at: datetime) -> None:
         now = self._now()

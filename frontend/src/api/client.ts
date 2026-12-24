@@ -32,6 +32,26 @@ export async function request<T>(method: Method, path: string, body?: unknown): 
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }
 
+/** Null when there is nothing to show yet, because Binance was never connected, for example. */
+export async function requestIfThere<T>(path: string): Promise<T | null> {
+  try {
+    return await request<T>("GET", path);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) return null;
+    throw error;
+  }
+}
+
+/** Adds what is given to an address. Anything empty is left out. */
+export function withParameters(
+  path: string,
+  parameters: Record<string, string | number | boolean | null | undefined>,
+): string {
+  const given = Object.entries(parameters).filter(([, value]) => value || value === 0);
+  const text = new URLSearchParams(given.map(([name, value]) => [name, `${value}`])).toString();
+  return text ? `${path}?${text}` : path;
+}
+
 const UNREACHABLE = "Cannot reach the app's server. Check that it is running, then try again.";
 
 async function explain(response: Response): Promise<string> {

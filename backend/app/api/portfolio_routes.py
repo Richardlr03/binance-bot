@@ -7,15 +7,29 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from app.api.deps import CurrentDatabase, CurrentSession, CurrentSettings, Now, require_sign_in
+from app.api.amounts import Exact, Rounded
+from app.api.deps import (
+    CurrentDatabase,
+    CurrentSession,
+    CurrentSettings,
+    Now,
+    require_account,
+    require_sign_in,
+)
 from app.core import audit
 from app.core.models import AuditEntry
-from app.portfolio import ledger, report
+from app.portfolio import ledger, performance, report
 from app.portfolio.compare import compare
 from app.portfolio.connection import ConnectionProblem, current_account, start_again
 from app.portfolio.ledger import ByHand
-from app.portfolio.models import BalanceDifference, OpenOrder, TransactionType
+from app.portfolio.models import (
+    BalanceDifference,
+    ExchangeAccount,
+    OpenOrder,
+    TransactionType,
+)
 from app.portfolio.records import DECIMALS, TOO_LARGE
 from app.portfolio.streams import LAUNCH
 
@@ -30,6 +44,12 @@ class Holding(BaseModel):
     earn: Decimal
     in_orders: Decimal
     total: Decimal
+    # Empty when Binance has no price, and until the figures were worked out for the first time.
+    price: Exact | None
+    value: Rounded | None
+    # Empty while the figures do not include all of these coins yet.
+    cost: Rounded | None
+    unrealised: Rounded | None
 
 
 class Order(BaseModel):
@@ -131,13 +151,11 @@ class NewEntry(BaseModel):
 @private.get("/portfolio")
 def portfolio(settings: CurrentSettings, database: CurrentDatabase) -> Portfolio:
     with database.begin() as db:
-        account = current_account(db, settings.binance_account)
-        if account is None:
-            raise HTTPException(409, "Binance is not connected.")
+        account = require_account(db, settings)
         orders = db.scalars(
             select(OpenOrder)
             .where(OpenOrder.account_id == account.id)
-            .order_by(OpenOrder.placed_at.desc())
+            .order_by(OpenOrder.placed_at.desc(), OpenOrder.order_id.desc(), OpenOrder.symbol)
         )
         compared = db.scalars(
             select(BalanceDifference)
@@ -148,10 +166,7 @@ def portfolio(settings: CurrentSettings, database: CurrentDatabase) -> Portfolio
         return Portfolio(
             as_of=account.updated_at,
             history_from=account.history_from,
-            holdings=[
-                Holding.model_validate(row, from_attributes=True)
-                for row in report.holdings(db, account.id)
-            ],
+            holdings=_holdings(db, account),
             open_orders=[Order.model_validate(row, from_attributes=True) for row in orders],
             other_wallets=[
                 OtherWallet(name=name, value_usdt=Decimal(value))
@@ -178,6 +193,34 @@ def portfolio(settings: CurrentSettings, database: CurrentDatabase) -> Portfolio
                 for transaction, entries in ledger.list_by_hand(db, account.id)
             ],
         )
+
+
+def _holdings(db: Session, account: ExchangeAccount) -> list[Holding]:
+    """The most valuable first, and at the end those without a price."""
+    now = performance.latest(db, account)
+    known = {coin.asset: coin for coin in now.coins} if now else {}
+    found = []
+    for row in report.holdings(db, account.id):
+        coin = known.get(row.asset)
+        price = coin.price if coin else None
+        value = None if price is None else row.total * price
+        # Right after a sync the figures can still be those from before a trade.
+        cost = coin.cost if coin and coin.quantity == row.total else None
+        found.append(
+            Holding(
+                asset=row.asset,
+                spot=row.spot,
+                funding=row.funding,
+                earn=row.earn,
+                in_orders=row.in_orders,
+                total=row.total,
+                price=price,
+                value=value,
+                cost=cost,
+                unrealised=None if value is None or cost is None else value - cost,
+            )
+        )
+    return sorted(found, key=lambda row: (row.value is None, -(row.value or 0), row.asset))
 
 
 @private.post("/portfolio/start-again", status_code=202)
@@ -209,9 +252,7 @@ def add_entry(
     if not LAUNCH <= new.occurred_at <= now:
         raise HTTPException(422, "Choose a time between the start of Binance and now.")
     with database.begin() as db:
-        account = current_account(db, settings.binance_account)
-        if account is None:
-            raise HTTPException(409, "Binance is not connected.")
+        account = require_account(db, settings)
         entry_id = ledger.add_by_hand(
             db,
             account.id,

@@ -101,13 +101,13 @@ def test_the_history_begins_with_what_you_have_when_you_connect(
     # From here on, trades count. The one from yesterday is read as well, but it is in the funds.
     me.trade(btc, "SELL", "0.02", "51000", clock.advance(minutes=1), fee=("1.02", "USDT"))
     assert owner.sync(hours=1).error is None
-    assert owner.count(RawRecord) == 3
+    assert owner.count(RawRecord) == 5  # The funds, both trades and the orders behind them.
     assert types(owner) == ["starting funds", "trade"]
     owner.assert_adds_up(me)
     assert account(owner).history_from == begins_at
     before = owner.history()
     assert owner.sync(hours=1).error is None
-    assert owner.count(RawRecord) == 5  # Now also the two orders behind these trades.
+    assert owner.count(RawRecord) == 5
     assert owner.history()["ledger_entries"] == before["ledger_entries"]
     assert_a_rebuild_changes_nothing(owner, me)
 
@@ -315,6 +315,45 @@ def test_the_history_can_start_again_after_a_reset(
         "Demo Trading history started again",
     ]
     assert all(entry.details == {"account": "demo"} for entry in noted)
+
+
+def test_the_figures_begin_with_the_virtual_funds(
+    owner: Owner, me: Customer, clock: Clock, btc: Pair, stand_in: StandIn, signed_in: TestClient
+) -> None:
+    """They count as put in, so only what happens after that is a profit or a loss."""
+    later = clock.now + timedelta(hours=1)
+    stand_in.set_prices(btc, {clock.now - 9 * DAY: "90000", later: "100000"})
+    me.trade(btc, "BUY", "0.01", "80000", clock.now - DAY)
+    owner.connect(me)
+    owner.figures()
+    today = signed_in.get("/api/dashboard").json()["today"]
+    worth = me.spot["USDT"][0] + me.spot["BTC"][0] * 90000
+    assert (Decimal(today["net_invested"]), Decimal(today["portfolio_value"])) == (worth, worth)
+    assert (today["trades"], today["overall_return"]) == (0, "0")
+
+    me.trade(btc, "SELL", "0.02", "100000", clock.advance(hours=2), ("2", "USDT"))
+    owner.sync(minutes=1)
+    owner.figures()
+    today = signed_in.get("/api/dashboard").json()["today"]
+    assert Decimal(today["realised"]) == 2000 - 1800 - 2
+    assert Decimal(today["unrealised"]) == me.spot["BTC"][0] * 10000
+    # Orders from before the history began do not belong to it.
+    orders = signed_in.get("/api/orders").json()["rows"]
+    assert [(row["side"], row["profit"]) for row in orders] == [("SELL", "198")]
+    owner.assert_figures_balance(me)
+
+    # After a reset everything begins again.
+    me.set_funds(USDT="7000")
+    start_again(owner)
+    shown = signed_in.get("/api/dashboard").json()
+    assert (shown["today"], shown["figures"]["as_of"]) == (None, None)
+    clock.advance(minutes=1)
+    owner.work()
+    owner.figures()
+    today = signed_in.get("/api/dashboard").json()["today"]
+    assert (today["portfolio_value"], today["net_invested"], today["trades"]) == ("7000", "7000", 0)
+    assert signed_in.get("/api/orders").json()["total"] == 0
+    assert signed_in.get("/api/transactions").json()["total"] == 1
 
 
 @pytest.mark.parametrize("position", range(8))
