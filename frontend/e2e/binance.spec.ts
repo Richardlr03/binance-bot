@@ -5,6 +5,7 @@ import {
   code,
   createKeyOnBinance,
   enterKey,
+  movePrice,
   resetDemoTrading,
   setTo,
   sidewaysOverflow,
@@ -253,6 +254,25 @@ test("The real account: connecting, reading the history and disconnecting", asyn
     await page.keyboard.press("Escape");
     await expect(statement).toContainText("USDT");
     await expectToFit(page);
+  });
+
+  await test.step("new prices show up by themselves, also while you point at today", async () => {
+    await expect(page.getByRole("main")).toContainText(/Prices of \d+ \w+, \d\d:\d\d:\d\d/);
+    const chart = page.getByRole("slider", { name: "Portfolio value by day" });
+    for (const key of ["Escape", "End"]) {
+      await chart.press(key);
+      const { total } = await readSum(statement);
+      await movePrice(request, "BTCUSDT", "1.05");
+      await expect
+        .poll(async () => (await readSum(statement)).total, { timeout: 5_000 })
+        .toBeGreaterThan(total);
+      const { parts, total: now } = await readSum(statement);
+      expect(parts).toBe(now);
+    }
+    // The chart still points at today, and says the same as the statement.
+    const today = await chart.getAttribute("aria-valuemax");
+    await expect(chart).toHaveAttribute("aria-valuenow", today ?? "");
+    await page.keyboard.press("Escape");
   });
 
   await test.step("Analytics goes from the value at the start to the value at the end", async () => {

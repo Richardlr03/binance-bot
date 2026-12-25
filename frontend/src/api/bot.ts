@@ -72,11 +72,10 @@ export interface Bot {
   program_is_running: boolean;
   why_not_start: string | null;
   last_run_at: string | null;
-  checked_at: string | null;
-  /** At the engine's last look at your account. */
+  /** At the engine's last look at your account, with the newest prices. `at` is when those are from. */
   money: { at: string; free: string; equity: string; exposure: string } | null;
   buys: { count: number; cost: string; value: string | null };
-  /** Unknown while the engine has not looked at an open buy today. */
+  /** Unknown while the engine has not looked at your account since 00:00 UTC. */
   result_today: string | null;
   loss_limit_hit_at: string | null;
   signals: Run[];

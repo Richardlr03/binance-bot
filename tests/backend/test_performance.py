@@ -7,8 +7,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+from app.core.db import Database, one_moment
+from app.portfolio.models import CurrentPrice
 from app.portfolio.performance import beginning, largest_fall
+from app.portfolio.prices import save_current
 from app.portfolio.results import ClosedTrade, Statistics, statistics
 from conftest import Only
 from owner import Clock, Owner
@@ -91,7 +95,7 @@ def test_the_dashboard_follows_the_prices(
     before = signed_in.get("/api/dashboard").json()
     stand_in.set_prices(("BTC", "USDT"), {clock.now - DAY: "70000"})
     clock.advance(minutes=1)
-    owner.worker.refresh_prices()
+    owner.worker.prices.ask()
     after = signed_in.get("/api/dashboard").json()
     assert D(after["today"]["portfolio_value"]) == D(before["today"]["portfolio_value"]) + 300
     assert D(after["today"]["unrealised"]) == D(before["today"]["unrealised"]) + 300
@@ -104,7 +108,7 @@ def test_the_dashboard_follows_the_prices(
     for _ in range(20):
         clock.advance(hours=1)
         assert signed_in.get("/api/session").status_code == 200
-    owner.worker.refresh_prices()
+    owner.worker.prices.ask()
     tomorrow = signed_in.get("/api/dashboard").json()["today"]
     assert tomorrow["day"] == "2026-03-03"
     assert tomorrow["portfolio_value"] == after["today"]["portfolio_value"]
@@ -113,10 +117,30 @@ def test_the_dashboard_follows_the_prices(
     assert abs(D(last["change"]["growth"]) - 300 / D(before["today"]["portfolio_value"])) < CLOSE
 
 
+def test_a_page_is_read_from_one_moment(database: Database, clock: Clock) -> None:
+    """Half of the figures from before and half from after a trade would add up to nonsense."""
+    price = select(CurrentPrice.usdt)
+
+    def save(usdt: int) -> None:
+        with database.begin() as db:
+            save_current(db, "real", {"BTC": D(usdt)}, clock.now)
+
+    save(1)
+    with one_moment(database) as db:
+        assert db.scalar(price) == 1
+        save(2)
+        assert db.scalar(price) == 1
+    # It leaves nothing behind for whoever uses that connection next.
+    with database() as db:
+        assert db.scalar(price) == 2
+        save(3)
+        assert db.scalar(price) == 3
+
+
 def test_prices_from_before_the_last_sync_do_not_count(
     signed_in: TestClient, owner: Owner, stand_in: StandIn, clock: Clock, trader: Customer
 ) -> None:
-    owner.worker.refresh_prices()
+    owner.worker.prices.ask()
     stand_in.set_prices(("BTC", "USDT"), {clock.now - DAY: "70000"})
     owner.sync(hours=1)
     owner.figures()
@@ -152,6 +176,21 @@ def test_an_empty_account(signed_in: TestClient, owner: Owner, only: Only) -> No
     owner.figures()
     shown = signed_in.get("/api/dashboard").json()
     assert (shown["today"], shown["figures"]["up_to_date"]) == (None, True)
+
+
+def test_with_only_usdt_no_price_can_be_old(
+    signed_in: TestClient, owner: Owner, only: Only, clock: Clock
+) -> None:
+    """The page says so when the last prices are too long ago. Here there will never be any."""
+    only("deposits")
+    me = owner.open_account(1)
+    me.deposit("USDT", "1000", clock.now - DAY)
+    owner.connect(me)
+    owner.figures()
+    owner.worker.prices.ask()
+    shown = signed_in.get("/api/dashboard").json()
+    assert D(shown["today"]["portfolio_value"]) == 1000
+    assert shown["prices_at"] is None
 
 
 def test_what_is_missing_is_said(
@@ -442,7 +481,7 @@ def test_every_part_adds_up_to_the_whole(
     live_wildly(me, stand_in, clock.now, seed + 10)
     owner.connect(me)
     owner.figures()
-    owner.worker.refresh_prices()
+    owner.worker.prices.ask()
     chance = random.Random(seed)  # noqa: S311 (nothing secret)
     today = clock.now.date()
     spans: list[tuple[date, date]] = [(today - 90 * DAY, today)]

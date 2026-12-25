@@ -183,6 +183,23 @@ test("The bot: limits, a strategy, its orders and the emergency stop", async ({ 
     await expectToFit(page);
   });
 
+  await test.step("every page follows the price by itself", async () => {
+    const pages = [
+      ["/positions", "Bought by your strategies", /now worth ([\d,.]+) USDT/],
+      ["/bot", "Running", /Result today([+\u2212][\d,.]+)/],
+      ["/risk", "In use", /Equity([\d,.]+)/],
+    ] as const;
+    for (const [address, name, figure] of pages) {
+      await page.goto(address);
+      const shown = pane(page, name);
+      await expect(shown).toContainText(figure);
+      const read = async () => figure.exec((await shown.textContent()) ?? "")?.[1];
+      const before = await read();
+      await movePrice(request, "BTCUSDT", "1.002");
+      await expect.poll(read, { timeout: 5_000 }).not.toBe(before);
+    }
+  });
+
   await test.step("how much of the budget is used", async () => {
     await page.goto("/risk");
     await expect(pane(page, "Budgets of your strategies")).toContainText(

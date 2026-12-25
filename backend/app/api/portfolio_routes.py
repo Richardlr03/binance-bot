@@ -19,6 +19,7 @@ from app.api.deps import (
     require_sign_in,
 )
 from app.core import audit
+from app.core.db import one_moment
 from app.core.models import AuditEntry
 from app.engine import afresh
 from app.portfolio import ledger, performance, report
@@ -151,7 +152,7 @@ class NewEntry(BaseModel):
 
 @private.get("/portfolio")
 def portfolio(settings: CurrentSettings, database: CurrentDatabase) -> Portfolio:
-    with database.begin() as db:
+    with one_moment(database) as db:
         account = require_account(db, settings)
         orders = db.scalars(
             select(OpenOrder)

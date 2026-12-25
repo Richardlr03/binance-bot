@@ -491,24 +491,24 @@ def test_prices_of_now(
             return {asset: price.usdt for asset, price in load_current(db, "real").items()}
 
     # Nothing to do before there is an account.
-    owner.worker.refresh_prices()
+    owner.worker.prices.ask()
     assert stand_in.asked == []
     owner.connect(trader)
-    owner.worker.refresh_prices()
+    owner.worker.prices.ask()
     assert current() == {"BTC": 64000}
     stand_in.set_prices(("BTC", "USDT"), {clock.now - DAY: "64000", clock.now: "65000"})
     stand_in.interfere = lambda *_: httpx2.Response(503)
-    owner.worker.refresh_prices()
+    owner.worker.prices.ask()
     assert "The current prices could not be read. Binance has a problem" in caplog.text
     assert current() == {"BTC": 64000}
     stand_in.interfere = lambda *_: None
-    owner.worker.refresh_prices()
+    owner.worker.prices.ask()
     assert current() == {"BTC": 65000}
     # The figures of the past do not move with them.
     owner.figures()
     owner.disconnect()
     asked = len(stand_in.asked)
-    owner.worker.refresh_prices()
+    owner.worker.prices.ask()
     assert len(stand_in.asked) == asked
 
 

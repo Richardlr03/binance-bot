@@ -4,7 +4,7 @@ This part finds the way from a coin to USDT, and saves and looks up prices. pric
 Binance for them. docs/decisions/0006-profit.md says which price counts for what.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -15,11 +15,13 @@ from sqlalchemy.orm import Session
 
 from app.core.settings import AccountKind
 from app.portfolio.coins import USDT
-from app.portfolio.models import CurrentPrice, Price
+from app.portfolio.models import CurrentPrice, Price, TradingPair
 from app.portfolio.records import Pairs
 
 # When a coin has no pair with USDT, its price in one of these is used, the most certain one first.
 BRIDGES = ("USDC", "FDUSD", "BUSD", "TUSD", "BTC", "ETH", "BNB", "EUR", "TRY")
+
+DECIMALS = 18
 
 # A coin, and the full minute at which its price is wanted.
 type Wanted = tuple[str, datetime]
@@ -33,8 +35,23 @@ class Leg:
     # USDTTRY, for example, says how many TRY one USDT is worth, and not the other way round.
     is_inverted: bool = False
 
+    def turn(self, price: Decimal) -> Decimal:
+        """From the price of the pair to that of the coin."""
+        return 1 / price if self.is_inverted else price
 
+
+# Empty for a coin that has none.
 type Route = tuple[Leg, ...]
+
+
+def worth(route: Route, latest: Mapping[str, Decimal]) -> Decimal | None:
+    """What a coin is worth at these prices of pairs. None when one of them is missing."""
+    if not route or any(leg.symbol not in latest for leg in route):
+        return None
+    price = Decimal(1)
+    for leg in route:
+        price *= leg.turn(latest[leg.symbol])
+    return round(price, DECIMALS) or None
 
 
 class Markets:
@@ -51,6 +68,10 @@ class Markets:
             if symbol is not None:
                 routes += [(Leg(symbol), leg) for leg in self._direct(bridge)]
         return routes
+
+    def best_routes(self, assets: Iterable[str]) -> dict[str, Route]:
+        """The most direct one of every coin. USDT needs none."""
+        return {asset: next(iter(self.routes(asset)), ()) for asset in assets if asset != USDT}
 
     def _direct(self, asset: str) -> list[Leg]:
         normal, inverted = self._symbols.get((asset, USDT)), self._symbols.get((USDT, asset))
@@ -119,20 +140,37 @@ def save_past(
         db.execute(insert(Price).on_conflict_do_nothing(), rows)
 
 
+def open_markets(db: Session) -> Markets:
+    """Only the pairs that trade now. The others keep their last price, however old it is."""
+    rows = db.execute(
+        select(TradingPair.symbol, TradingPair.base_asset, TradingPair.quote_asset).where(
+            TradingPair.status == "TRADING"
+        )
+    )
+    return Markets({symbol: (base, quote) for symbol, base, quote in rows})
+
+
 def load_current(db: Session, kind: AccountKind) -> dict[str, CurrentPrice]:
     rows = db.scalars(select(CurrentPrice).where(CurrentPrice.account_kind == kind))
     return {row.asset: row for row in rows}
 
 
 def save_current(
-    db: Session, kind: AccountKind, prices: Mapping[str, Decimal | None], now: datetime
+    db: Session, kind: AccountKind, prices: Mapping[str, Decimal | None], at: datetime
 ) -> None:
-    """Replaces the prices from before. Coins that are not needed any more disappear."""
+    """The prices of all your coins. Those that are not needed any more disappear."""
     db.execute(
         delete(CurrentPrice).where(
             CurrentPrice.account_kind == kind, CurrentPrice.asset.not_in(list(prices))
         )
     )
+    update_current(db, kind, prices, at)
+
+
+def update_current(
+    db: Session, kind: AccountKind, prices: Mapping[str, Decimal | None], at: datetime
+) -> None:
+    """The prices of some coins. The others stay as they are."""
     if not prices:
         return
     statement = insert(CurrentPrice)
@@ -142,7 +180,7 @@ def save_current(
             set_={name: statement.excluded[name] for name in ("usdt", "at")},
         ),
         [
-            {"account_kind": kind, "asset": asset, "usdt": usdt, "at": now}
+            {"account_kind": kind, "asset": asset, "usdt": usdt, "at": at}
             for asset, usdt in sorted(prices.items())
         ],
     )

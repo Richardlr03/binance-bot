@@ -34,8 +34,7 @@ from app.core.migrate import set_up_database
 from app.core.sealing import new_private_key, public_key_of
 from app.core.settings import REPO_ROOT, AccountKind, WorkerSettings
 from app.engine.program import TradingEngine
-from app.portfolio import connection, listener
-from app.portfolio import worker as sync_program
+from app.portfolio import connection, listener, live_prices
 from app.portfolio.streams import Source
 from app.portfolio.worker import Worker
 
@@ -192,7 +191,7 @@ def add_stand_in(
 
     @outside.post("/price", status_code=204)
     def move_price(new: NewPrice) -> None:
-        now = stand_in.courses[new.symbol].at(clock.now())
+        now = stand_in.courses[new.symbol].at(stand_in.now())
         stand_in.move(new.symbol, f"{now * new.times:.2f}")
 
     @outside.post("/key")
@@ -253,10 +252,10 @@ def main() -> None:
     set_up_logging()
     # The clock jumps, so both programs have to show more often that they are running.
     programs.SEEN_EVERY = 1
-    sync_program.PRICES_EVERY = 1
-    # Nobody sends messages here, so the balances are compared instead.
+    # Nobody sends messages here, so the app compares the balances and asks for the prices instead.
     stream.ADDRESSES = dict.fromkeys(stream.ADDRESSES, "ws://127.0.0.1:9")
-    listener.COMPARE_EVERY = timedelta(seconds=1)
+    stream.PRICES = dict.fromkeys(stream.PRICES, "ws://127.0.0.1:9")
+    listener.COMPARE_EVERY = live_prices.ASK_EVERY = timedelta(seconds=1)
     shorten_history()
     add_strategy_files()
     stand_in = Exchange(clock.now)

@@ -1,7 +1,8 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type HeldCoin, type OpenBuy, positionsQuery } from "../../api/bot";
-import { formatMoment } from "../../lib/dates";
+import { live } from "../../api/live";
+import { formatExactly, formatMoment } from "../../lib/dates";
 import { addAll, divide, formatMoney, formatPrice, formatQuantity, isZero } from "../../lib/money";
 import { Page, Pane } from "../../shell/Frame";
 import { Change, ChangePercent } from "../../ui/Amount";
@@ -13,7 +14,7 @@ import { PROTECTIONS } from "../bot/words";
 import { NothingYet, To } from "../NothingYet";
 
 export function PositionsPage() {
-  const { data, error } = useSuspenseQuery(positionsQuery);
+  const { data, error } = useSuspenseQuery(live(positionsQuery));
   if (data === null) {
     return (
       <Page title="Open positions">
@@ -26,7 +27,7 @@ export function PositionsPage() {
   return (
     <Page
       title="Open positions"
-      note={data.at ? `Prices of ${formatMoment(data.at)}` : "No prices yet"}
+      note={data.at ? `Prices of ${formatExactly(data.at)}` : "No prices yet"}
     >
       {error ? (
         <Pane>

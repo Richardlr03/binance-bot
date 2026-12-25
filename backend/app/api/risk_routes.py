@@ -20,6 +20,7 @@ from app.api.deps import (
     require_sign_in,
 )
 from app.core import audit
+from app.core.db import one_moment
 from app.engine import manage, report, state
 from app.portfolio.connection import current_account
 from app.risk.form import as_entered, read_limits
@@ -90,7 +91,8 @@ class Risk(BaseModel):
     # Empty until you have set them.
     limits: EnteredLimits | None
     saved_at: datetime | None
-    # What follows is from the engine's last look at your account.
+    # What follows is from the engine's last look at your account, with the newest prices. This is
+    # when those are from.
     at: datetime | None
     free: Exact | None
     equity: Rounded | None
@@ -103,12 +105,13 @@ class Risk(BaseModel):
 
 @private.get("/risk")
 def risk(settings: CurrentSettings, database: CurrentDatabase, now: Now) -> Risk:
-    with database() as db:
+    with one_moment(database) as db:
         saved = current_limits(db)
         account = current_account(db, settings.binance_account)
         number = account.id if account else 0
-        seen = report.last_seen(state.read_state(db), number)
+        seen = report.last_seen(db, settings.binance_account, state.read_state(db), number)
         today = report.risk_today(db, number, now)
+        result = report.account_today(today, seen) if today else Decimal(0)
         in_money = report.in_money(saved.limits, seen, today) if saved and seen else None
         return Risk(
             limits=EnteredLimits(**as_entered(saved.limits)) if saved else None,
@@ -126,8 +129,9 @@ def risk(settings: CurrentSettings, database: CurrentDatabase, now: Now) -> Risk
             if seen
             else [],
             today=Today(
-                result=today.pnl,
-                worst_loss=max(-today.lowest_pnl, Decimal(0)),
+                result=result,
+                # The engine looks every half minute, and this moment can be worse.
+                worst_loss=max(-today.lowest_pnl, -result, Decimal(0)),
                 limit_hit_at=today.limit_hit_at,
             )
             if today

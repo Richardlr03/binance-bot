@@ -177,6 +177,7 @@ def test_only_one_file_can_place_an_order_and_nothing_can_withdraw() -> None:
         "app/execution/demo_orders.py",
         "app/portfolio/checks.py",
         "app/portfolio/listener.py",
+        "app/portfolio/live_prices.py",
         "app/portfolio/refresh.py",
         "app/portfolio/worker.py",
     }

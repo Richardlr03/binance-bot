@@ -6,7 +6,7 @@ Only the sync program uses this part.
 import json
 from bisect import bisect_left
 from collections import deque
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -16,8 +16,7 @@ from app.binance.client import Binance
 from app.binance.endpoints import CANDLES, LAST_PRICES
 from app.binance.errors import RequestRefused, UnexpectedAnswer
 from app.core.clock import from_milliseconds, to_milliseconds
-from app.portfolio.coins import USDT
-from app.portfolio.prices import Leg, Markets, PastPrice, Route
+from app.portfolio.prices import DECIMALS, Leg, Markets, PastPrice, Route, worth
 
 MINUTE, DAY = timedelta(minutes=1), timedelta(days=1)
 # The most candles that Binance sends at once.
@@ -29,7 +28,6 @@ FIRST_PRICE_WITHIN = timedelta(days=7)
 # With more pairs than this, it is simpler to ask for all prices at once.
 MOST_SYMBOLS = 100
 UNKNOWN_PAIR = -1121
-DECIMALS = 18
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,18 +76,22 @@ class PriceReader:
 
     def current(self, assets: Iterable[str]) -> dict[str, Decimal | None]:
         """What coins are worth now. Expects that the markets only have pairs that trade."""
-        routes = {
-            asset: next(iter(self._markets.routes(asset)), ()) for asset in assets if asset != USDT
-        }
-        symbols = sorted({leg.symbol for route in routes.values() for leg in route})
-        latest = self._latest(symbols) if symbols else {}
-        found: dict[str, Decimal | None] = {}
-        for asset, route in routes.items():
-            price = Decimal(1)
-            for leg in route:
-                price *= _in_usdt(leg, latest[leg.symbol]) if leg.symbol in latest else 0
-            found[asset] = (round(price, DECIMALS) or None) if route else None
-        return found
+        routes = self._markets.best_routes(assets)
+        latest = self.latest(sorted({leg.symbol for route in routes.values() for leg in route}))
+        return {asset: worth(route, latest) for asset, route in routes.items()}
+
+    def latest(self, symbols: Sequence[str]) -> dict[str, Decimal]:
+        """The last price of trading pairs, as far as they have one."""
+        if not symbols:
+            return {}
+        if len(symbols) <= MOST_SYMBOLS:
+            wanted = json.dumps(symbols, separators=(",", ":"))
+            try:
+                return _latest_prices(self._binance.get(LAST_PRICES, symbols=wanted))
+            except RequestRefused:
+                pass  # One pair that was removed a moment ago is enough for that.
+        everything = _latest_prices(self._binance.get(LAST_PRICES))
+        return {symbol: everything[symbol] for symbol in symbols if symbol in everything}
 
     def _last_before(self, route: Route, moments: Iterable[datetime]) -> dict[datetime, Decimal]:
         """Only for the moments at which every pair on the way had a price."""
@@ -114,7 +116,7 @@ class PriceReader:
                 # The last one that ended before this moment.
                 position = bisect_left(ends, moment) - 1
                 if position >= 0 and moment - ends[position] <= LONGEST_PAUSE:
-                    found[moment] = _in_usdt(leg, candles[position].close)
+                    found[moment] = leg.turn(candles[position].close)
         return found
 
     def _first_after(self, route: Route, moments: Iterable[datetime]) -> dict[datetime, Decimal]:
@@ -131,7 +133,7 @@ class PriceReader:
             while missing and missing[0] <= begins_at:
                 moment = missing.popleft()
                 if begins_at in others and begins_at - moment <= FIRST_PRICE_WITHIN:
-                    found[moment] = _in_usdt(route[0], candles[0].close) * others[begins_at]
+                    found[moment] = route[0].turn(candles[0].close) * others[begins_at]
         return found
 
     def _candles(self, leg: Leg, **params: str | int) -> list[Candle]:
@@ -151,15 +153,6 @@ class PriceReader:
             ]
         except (IndexError, KeyError, TypeError, ValueError):
             raise UnexpectedAnswer(f"The prices of {leg.symbol} cannot be read.") from None
-
-    def _latest(self, symbols: Sequence[str]) -> Mapping[str, Decimal]:
-        if len(symbols) <= MOST_SYMBOLS:
-            wanted = json.dumps(symbols, separators=(",", ":"))
-            try:
-                return _latest_prices(self._binance.get(LAST_PRICES, symbols=wanted))
-            except RequestRefused:
-                pass  # One pair that was removed a moment ago is enough for that.
-        return _latest_prices(self._binance.get(LAST_PRICES))
 
 
 def _latest_prices(rows: Any) -> dict[str, Decimal]:
@@ -183,7 +176,3 @@ def _number(value: Any) -> Decimal:
     if not price.is_finite() or price <= 0:
         raise ValueError("not a price")
     return price
-
-
-def _in_usdt(leg: Leg, price: Decimal) -> Decimal:
-    return 1 / price if leg.is_inverted else price

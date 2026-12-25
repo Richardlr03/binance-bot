@@ -174,7 +174,9 @@ def stand_in(clock: Clock) -> Iterator[StandIn]:
 @pytest.fixture(autouse=True)
 def nobody_listens(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test may open a connection to Binance."""
-    monkeypatch.setattr(stream, "ADDRESSES", dict.fromkeys(stream.ADDRESSES, "ws://127.0.0.1:9"))
+    nobody = "ws://127.0.0.1:9"
+    monkeypatch.setattr(stream, "ADDRESSES", dict.fromkeys(stream.ADDRESSES, nobody))
+    monkeypatch.setattr(stream, "PRICES", dict.fromkeys(stream.PRICES, nobody))
 
 
 @pytest.fixture

@@ -52,8 +52,9 @@ If Binance does not offer **Self-generated** there, choose **System-generated**.
 already have a key with a secret key**.
 
 Your history starts at that moment, with the virtual coins you have then. For as long as `pnpm dev`
-runs, a new trade shows up within seconds, and prices are read every ten seconds. The Portfolio page
-shows your coins, and whether your history adds up to them.
+runs, a new trade shows up within seconds, and a price on the page is usually one to two seconds old.
+[docs/decisions/0008-live-prices.md](docs/decisions/0008-live-prices.md) says how that works. The
+Portfolio page shows your coins, and whether your history adds up to them.
 
 **When you reset your virtual funds on Binance**, stop the bot and choose **Start again** on the
 Portfolio page too. A reset leaves no record that the app can read, so it cannot see one by itself.

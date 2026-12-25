@@ -980,10 +980,16 @@ def _anything(
 
 
 class QuickWorker(Worker):
-    """The real sync program, without the pauses between requests and without messages."""
+    """The real sync program, without the pauses between requests and without messages.
+
+    test_listener.py and test_live_prices.py are about the messages.
+    """
 
     def _wait(self, seconds: float) -> None:
         super()._wait(0)
 
     def _notice_what_happens(self, done: threading.Event) -> None:
-        """The stand-in sends no messages. test_listener.py is about those."""
+        pass
+
+    def _hear_prices(self, done: threading.Event) -> None:
+        pass

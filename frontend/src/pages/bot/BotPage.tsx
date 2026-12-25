@@ -10,9 +10,10 @@ import {
   stopBot,
   stopInAnEmergency,
 } from "../../api/bot";
+import { live } from "../../api/live";
 import { type Strategy, strategiesQuery } from "../../api/strategies";
 import { useChange } from "../../api/useChange";
-import { formatDuration, formatMoment } from "../../lib/dates";
+import { formatDuration, formatExactly, formatMoment } from "../../lib/dates";
 import { formatMoney } from "../../lib/money";
 import { Page, Pane } from "../../shell/Frame";
 import { Change } from "../../ui/Amount";
@@ -28,15 +29,12 @@ import { WhatHappened } from "./WhatHappened";
 import { every } from "./words";
 
 export function BotPage() {
-  const { data: bot, error } = useSuspenseQuery(botQuery);
+  const { data: bot, error } = useSuspenseQuery(live(botQuery));
   const {
     data: { strategies },
   } = useSuspenseQuery(strategiesQuery);
   return (
-    <Page
-      title="Trading bot"
-      note={bot.checked_at ? `As of ${formatMoment(bot.checked_at)}` : undefined}
-    >
+    <Page title="Trading bot" note={bot.money ? `As of ${formatExactly(bot.money.at)}` : undefined}>
       {error ? (
         <Pane>
           <Attention>{error.message}</Attention>

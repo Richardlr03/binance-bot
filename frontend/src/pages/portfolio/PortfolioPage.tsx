@@ -1,6 +1,7 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { connectionQuery, isAtWork, type Sync, syncQuery } from "../../api/binance";
+import { live } from "../../api/live";
 import { type Portfolio, portfolioQuery } from "../../api/portfolio";
 import { useIsDemo } from "../../api/status";
 import { formatMoment } from "../../lib/dates";
@@ -14,7 +15,7 @@ import { Holdings } from "./Holdings";
 import { OpenOrders } from "./OpenOrders";
 
 export function PortfolioPage() {
-  const { data, error } = useSuspenseQuery(portfolioQuery);
+  const { data, error } = useSuspenseQuery(live(portfolioQuery));
   const { data: connection } = useSuspenseQuery(connectionQuery);
   const { data: sync } = useSuspenseQuery(syncQuery);
   if (data === null) {

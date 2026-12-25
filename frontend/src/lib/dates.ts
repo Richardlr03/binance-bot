@@ -33,7 +33,7 @@ const EXACT = new Intl.DateTimeFormat("en-GB", {
   second: "2-digit",
 });
 
-/** "14 Oct, 14:05:09", for things that follow each other within seconds. */
+/** "14 Oct, 14:05:09", for prices, and for things that follow each other within seconds. */
 export function formatExactly(moment: string): string {
   return EXACT.format(Date.parse(moment));
 }

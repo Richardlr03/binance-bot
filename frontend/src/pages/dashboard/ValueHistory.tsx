@@ -12,8 +12,9 @@ const TimeChart = lazy(() => import("../../charts/TimeChart"));
 
 interface Props {
   days: DaySummary[];
-  picked: DaySummary | null;
-  onPick: (day: DaySummary | null) => void;
+  /** The name of a day, such as "2026-10-14". */
+  picked: string | null;
+  onPick: (day: string | null) => void;
 }
 
 /** The value over time, as a chart or as a table with the same figures. */
@@ -41,7 +42,7 @@ export function ValueHistory({ days, picked, onPick }: Props) {
       ? `${formatDay(day.day)}: value ${formatMoney(day.portfolio_value)}, net invested ${formatMoney(day.net_invested)} USDT`
       : "";
   };
-  const position = picked ? visible.indexOf(picked) : -1;
+  const position = picked ? names.indexOf(picked) : -1;
   return (
     <div className="pt-4">
       <ChartOrTable
@@ -57,7 +58,7 @@ export function ValueHistory({ days, picked, onPick }: Props) {
             format={formatAxis}
             describe={describe}
             picked={position < 0 ? null : position}
-            onPick={(index) => onPick(index === null ? null : (visible[index] ?? null))}
+            onPick={(index) => onPick(index === null ? null : (names[index] ?? null))}
           />
         }
       />

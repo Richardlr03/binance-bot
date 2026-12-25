@@ -372,7 +372,7 @@ class Price(Base):
 
 
 class CurrentPrice(Base):
-    """What a coin is worth now. The sync program replaces it every few seconds."""
+    """What a coin is worth now. The sync program replaces it about once a second."""
 
     __tablename__ = "current_prices"
     __table_args__ = (one_of("account_kind", AccountKind),)

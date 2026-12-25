@@ -20,6 +20,7 @@ from app.api.deps import (
     require_sign_in,
 )
 from app.api.history_routes import EntryRow, RunRow, entry_row, run_row
+from app.core.db import one_moment
 from app.core.models import AuditEntry
 from app.core.programs import is_running
 from app.engine import history, report, state
@@ -42,8 +43,9 @@ class Code(BaseModel):
 
 
 class Money(BaseModel):
-    """At the engine's last look at your account."""
+    """At the engine's last look at your account, with the newest prices."""
 
+    # When these are from.
     at: datetime
     # USDT that can be spent.
     free: Exact
@@ -74,7 +76,6 @@ class Bot(BaseModel):
     # What has to be done before you can press Start.
     why_not_start: str | None
     last_run_at: datetime | None
-    checked_at: datetime | None
     money: Money | None
     buys: OpenBuys
     # Of the buys of all strategies since 00:00 UTC, sold or not.
@@ -138,7 +139,7 @@ class OpenBuy(BaseModel):
 
 
 class Positions(BaseModel):
-    # When the prices and amounts are from.
+    # When the prices are from.
     at: datetime | None
     buys: list[OpenBuy]
     coins: list[HeldCoin]
@@ -146,12 +147,12 @@ class Positions(BaseModel):
 
 @private.get("/bot")
 def bot(settings: CurrentSettings, database: CurrentDatabase, now: Now) -> Bot:
-    with database() as db:
+    with one_moment(database) as db:
         current = state.read_state(db)
         account = current_account(db, settings.binance_account)
         # Nothing of this exists before Binance was connected for the first time.
         number = account.id if account else 0
-        seen = report.last_seen(current, number)
+        seen = report.last_seen(db, settings.binance_account, current, number)
         buys = report.open_buys(db, number, seen)
         values = [buy.value for buy in buys]
         today = report.risk_today(db, number, now)
@@ -166,7 +167,6 @@ def bot(settings: CurrentSettings, database: CurrentDatabase, now: Now) -> Bot:
             program_is_running=is_running(db, ENGINE, now),
             why_not_start=report.why_not_start(db, settings.binance_account, now),
             last_run_at=current.last_run_at,
-            checked_at=current.checked_at,
             money=Money(at=seen.at, free=seen.free, equity=seen.equity, exposure=seen.exposure)
             if seen
             else None,
@@ -177,7 +177,7 @@ def bot(settings: CurrentSettings, database: CurrentDatabase, now: Now) -> Bot:
                 if None not in values
                 else None,
             ),
-            result_today=report.result_today(db, number, now),
+            result_today=report.result_today(db, number, now, buys),
             loss_limit_hit_at=today.limit_hit_at if today else None,
             signals=[run_row(row) for row in history.last_signals(db, number, SHOWN)],
             orders=[entry_row(row) for row in history.executed(db, number, SHOWN)],
@@ -269,9 +269,9 @@ def log(database: CurrentDatabase, before: Annotated[int | None, Query(ge=1)] = 
 
 @private.get("/bot/positions")
 def positions(settings: CurrentSettings, database: CurrentDatabase) -> Positions:
-    with database() as db:
+    with one_moment(database) as db:
         account = require_account(db, settings)
-        seen = report.last_seen(state.read_state(db), account.id)
+        seen = report.last_seen(db, account.kind, state.read_state(db), account.id)
         coins = [each for each in seen.positions.values() if each.owned > 0] if seen else []
         return Positions(
             at=seen.at if seen else None,

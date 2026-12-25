@@ -40,7 +40,20 @@ class SafeFormatter(logging.Formatter):
         return hide_secrets(super().format(record))
 
 
+def is_worth_a_line(record: logging.LogRecord) -> bool:
+    """For what the web server writes about every request.
+
+    An open page asks for new figures every second. As long as it gets them, these lines would only
+    hide the others.
+    """
+    match record.args:
+        case (_, "GET", _, _, int(status)):
+            return status >= 400
+    return True
+
+
 def set_up_logging(level: int = logging.INFO) -> None:
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(SafeFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.basicConfig(level=level, handlers=[handler], force=True)
+    logging.getLogger("uvicorn.access").addFilter(is_worth_a_line)

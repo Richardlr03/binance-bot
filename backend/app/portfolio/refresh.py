@@ -1,4 +1,4 @@
-"""Brings prices and figures up to date.
+"""Works out the figures again when the history has changed.
 
 Only the sync program does this, because the prices come from Binance. It asks for what everybody
 can see there, so this works without a key.
@@ -19,7 +19,7 @@ from app.core.settings import AccountKind
 from app.portfolio import figures, prices
 from app.portfolio.coins import USDT
 from app.portfolio.ledger import known_pairs
-from app.portfolio.models import Balance, TradingPair
+from app.portfolio.models import Balance
 from app.portfolio.price_reader import FIRST_PRICE_WITHIN, PriceReader, batches
 from app.portfolio.prices import Markets, PastPrice, PriceBook
 from app.portfolio.profit import work_out
@@ -33,8 +33,6 @@ FINALLY_WITHOUT_PRICE = FIRST_PRICE_WITHIN + timedelta(days=1)
 
 
 class Refresher:
-    """Every job has its own connection to Binance, because two threads use this."""
-
     def __init__(
         self,
         kind: AccountKind,
@@ -48,13 +46,6 @@ class Refresher:
         self._http = http
         self._pacer = pacer
         self._now = now
-
-    def prices(self, account_id: int) -> None:
-        """Saves what your coins are worth now. The next time is soon, so it never tries twice."""
-        binance = Binance(self._kind, self._http, self._pacer, self._now, retry_after=())
-        found = self._current(binance, account_id)
-        with self._database.begin() as db:
-            prices.save_current(db, self._kind, found, self._now())
 
     def figures(self, account_id: int, watch: Callable[[], None]) -> None:
         """Works them out again if the history has changed.
@@ -87,12 +78,7 @@ class Refresher:
     def _current(self, binance: Binance, account_id: int) -> dict[str, Decimal | None]:
         with self._database() as db:
             coins = {*db.scalars(select(Balance.asset).where(Balance.account_id == account_id))}
-            trading = db.execute(
-                select(TradingPair.symbol, TradingPair.base_asset, TradingPair.quote_asset).where(
-                    TradingPair.status == "TRADING"
-                )
-            )
-            markets = Markets({symbol: (base, quote) for symbol, base, quote in trading})
+            markets = prices.open_markets(db)
         return PriceReader(binance, markets).current(coins)
 
     def _read_past(

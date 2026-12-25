@@ -1,9 +1,10 @@
 import { type UseMutationResult, useSuspenseQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { ApiError } from "../../api/client";
+import { live } from "../../api/live";
 import { type LimitName, type Limits, type Risk, riskQuery, saveLimits } from "../../api/risk";
 import { useChange } from "../../api/useChange";
-import { formatMoment } from "../../lib/dates";
+import { formatExactly, formatMoment } from "../../lib/dates";
 import { formatMoney, isLess, subtract } from "../../lib/money";
 import { Page, Pane } from "../../shell/Frame";
 import { Change } from "../../ui/Amount";
@@ -17,11 +18,11 @@ import { To } from "../NothingYet";
 import { MEANINGS, type Protected, readLimits, UNITS_OF_LIMITS } from "./limits";
 
 export function RiskPage() {
-  const { data: risk, error } = useSuspenseQuery(riskQuery);
+  const { data: risk, error } = useSuspenseQuery(live(riskQuery));
   // The form begins anew with what was saved, so what came of it is kept here.
   const attempt = useChange(saveLimits);
   return (
-    <Page title="Risk management" note={risk.at ? `As of ${formatMoment(risk.at)}` : undefined}>
+    <Page title="Risk management" note={risk.at ? `As of ${formatExactly(risk.at)}` : undefined}>
       {error ? (
         <Pane>
           <Attention>{error.message}</Attention>

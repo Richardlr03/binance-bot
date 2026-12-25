@@ -14,8 +14,8 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import select
 from websockets.datastructures import Headers
-from websockets.http11 import Request, Response
-from websockets.sync.server import ServerConnection, serve
+from websockets.http11 import Response
+from websockets.sync.server import ServerConnection
 
 from app.binance import stream
 from app.binance.errors import (
@@ -36,6 +36,7 @@ from app.portfolio.listener import Listener
 from app.portfolio.models import ExchangeAccount, SyncRun
 from conftest import Only
 from owner import Clock, Owner
+from sockets import open_server
 from stand_in import Customer
 
 NOW = datetime(2026, 3, 2, 9, tzinfo=UTC)
@@ -54,24 +55,14 @@ def binance(
     """A server on this computer that talks like Binance. Returns what it was asked."""
     asked: list[dict[str, Any]] = []
 
-    def handle(connection: ServerConnection) -> None:
+    def talk(connection: ServerConnection) -> None:
         question = json.loads(connection.recv())
         asked.append(question)
         say(connection, question)
 
-    def first(_: ServerConnection, __: Request) -> Response | None:
-        return refuse
-
-    with serve(handle, "127.0.0.1", 0, process_request=first) as server:
-        port = server.socket.getsockname()[1]
-        monkeypatch.setitem(stream.ADDRESSES, "demo", f"ws://127.0.0.1:{port}")
-        thread = threading.Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            yield asked
-        finally:
-            server.shutdown()
-            thread.join()
+    with open_server(talk, refuse) as address:
+        monkeypatch.setitem(stream.ADDRESSES, "demo", address)
+        yield asked
 
 
 def a_key() -> ApiKey:

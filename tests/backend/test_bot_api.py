@@ -564,6 +564,54 @@ def test_the_open_positions(running: Dashboard) -> None:
     assert (now["count"], D(now["cost"])) == (2, D(first["cost"]) + D(second["cost"]))
 
 
+def test_the_pages_have_the_newest_prices(running: Dashboard) -> None:
+    """The engine only looks every half minute. The sync program has a new price every second."""
+    bot = running.bot
+    bot.run(BUY)
+    bot.owner.sync()
+    looked = running.get("/bot")["money"]["at"]
+
+    def price_now(price: str, **later: float) -> None:
+        bot.exchange.move("BTCUSDT", price)
+        bot.clock.advance(**later)
+        bot.owner.worker.prices.ask()
+
+    def shown() -> tuple[str, Decimal]:
+        """The price, and what the account won or lost today. All pages say the same."""
+        positions, state, risk = (running.get(path) for path in ("/bot/positions", "/bot", "/risk"))
+        [buy], [coin], [use] = positions["buys"], positions["coins"], risk["coins"]
+        value = D(buy["remaining"]) * D(buy["price"])
+        assert buy["price"] == coin["price"]
+        assert value == D(buy["value"]) == D(coin["value"]) == D(use["value"])
+        assert value == D(state["buys"]["value"]) == D(state["money"]["exposure"])
+        assert D(buy["unrealised"]) == value - D(buy["cost"])
+        equity = D(state["money"]["free"]) + value
+        assert equity == D(state["money"]["equity"]) == D(risk["equity"])
+        result = equity - 10000
+        assert result == D(risk["today"]["result"]) == D(state["result_today"])
+        assert positions["at"] == state["money"]["at"] == risk["at"]
+        return buy["price"], result
+
+    price_now("49000", seconds=5)
+    price, result = shown()
+    assert (price, round(result, 2)) == ("49000", D("-20.75"))
+    assert running.get("/bot")["money"]["at"] > looked
+    # The daily limit goes by the engine's own looks, and this is worse than any of them.
+    assert D(running.get("/risk")["today"]["worst_loss"]) == -result
+    assert bot.today().lowest_pnl > result
+    price_now("52000", seconds=5)
+    assert shown()[0] == "52000"
+    assert D(running.get("/risk")["today"]["worst_loss"]) == -bot.today().lowest_pnl
+    # At its next look, the engine comes to the same.
+    before = shown()
+    bot.round(seconds=30)
+    assert shown() == before
+    # A price that is not kept fresh is of no use any more.
+    bot.exchange.move("BTCUSDT", "51000")
+    bot.round(minutes=1)
+    assert shown()[0] == "51000"
+
+
 def test_the_log_page_by_page(running: Dashboard) -> None:
     bot = running.bot
     for _ in range(20):

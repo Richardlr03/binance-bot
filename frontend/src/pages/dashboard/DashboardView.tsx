@@ -17,22 +17,24 @@ interface Props {
 }
 
 export function DashboardView({ data, days }: Props) {
-  // Pointing at a day on the chart makes the whole top half show that day.
-  const [picked, setPicked] = useState<DaySummary | null>(null);
+  // Pointing at a day on the chart makes the whole top half show that day. Only its name is kept,
+  // because today changes with every new price.
+  const [picked, setPicked] = useState<string | null>(null);
   const today = data?.today ?? null;
   // The last one is replaced by today with the prices of this moment.
   const upToNow = useMemo(
     () => (today && days ? [...days.filter(({ day }) => day < today.day), today] : null),
     [days, today],
   );
-  const shown = picked ?? today;
+  const shown = upToNow?.find(({ day }) => day === picked) ?? today;
+  const isToday = shown === today;
   return (
     <>
       <div className="grid gap-px xl:grid-cols-[minmax(0,1fr)_22rem]">
         <Pane aria-label="Portfolio value">
           {shown ? (
             <>
-              <Headline day={shown} isToday={picked === null} />
+              <Headline day={shown} isToday={isToday} />
               {upToNow ? (
                 <ValueHistory days={upToNow} picked={picked} onPick={setPicked} />
               ) : (
@@ -45,7 +47,7 @@ export function DashboardView({ data, days }: Props) {
             </div>
           )}
         </Pane>
-        <Statement day={shown} isToday={picked === null} />
+        <Statement day={shown} isToday={isToday} />
       </div>
       <Holdings data={data} />
     </>

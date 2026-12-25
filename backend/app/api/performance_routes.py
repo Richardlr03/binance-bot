@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.amounts import Exact, Rounded
 from app.api.deps import CurrentDatabase, CurrentSettings, require_account, require_sign_in
+from app.core.db import one_moment
 from app.engine.results import by_strategy
 from app.portfolio import performance, results
 from app.portfolio.coins import USDT
@@ -92,6 +93,7 @@ class Dashboard(BaseModel):
     figures: FiguresState
     # Empty until the figures were worked out for the first time.
     today: DaySummary | None
+    # Empty as well while you have nothing but USDT.
     prices_at: datetime | None
     holdings: list[Holding]
     # USDT in Spot that is not locked in an order.
@@ -120,7 +122,7 @@ def _summary(day: PortfolioSnapshot) -> DaySummary:
 
 @private.get("/dashboard")
 def dashboard(settings: CurrentSettings, database: CurrentDatabase) -> Dashboard:
-    with database() as db:
+    with one_moment(database) as db:
         account = require_account(db, settings)
         state = db.get(Figures, account.id)
         now = performance.latest(db, account)
@@ -140,7 +142,7 @@ def dashboard(settings: CurrentSettings, database: CurrentDatabase) -> Dashboard
                 error=state.error if state else None,
             ),
             today=_summary(now.day) if now else None,
-            prices_at=now.prices_at if now else None,
+            prices_at=now.prices_at if now and any(c.asset != USDT for c in now.coins) else None,
             holdings=[
                 Holding.model_validate(coin, from_attributes=True)
                 for coin in (now.coins if now else [])
@@ -154,7 +156,7 @@ def dashboard(settings: CurrentSettings, database: CurrentDatabase) -> Dashboard
 @private.get("/dashboard/days")
 def dashboard_days(settings: CurrentSettings, database: CurrentDatabase) -> list[DaySummary]:
     """Only changes when the figures were worked out again."""
-    with database() as db:
+    with one_moment(database) as db:
         account = require_account(db, settings)
         return [_summary(day) for day in performance.saved_days(db, account.id)]
 
@@ -335,7 +337,7 @@ def analytics(
     first: FromDay = None,
     last: ToDay = None,
 ) -> Analytics:
-    with database() as db:
+    with one_moment(database) as db:
         account = require_account(db, settings)
         now = _latest(db, account)
         everything = performance.all_days(db, account.id, now)
@@ -416,7 +418,7 @@ def periods(
     last: ToDay = None,
 ) -> list[PeriodRow]:
     """What happened in each day, week, month or year."""
-    with database() as db:
+    with one_moment(database) as db:
         account = require_account(db, settings)
         everything = performance.all_days(db, account.id, _latest(db, account))
         _, before, days = _choose(everything, first, last)
@@ -433,7 +435,7 @@ def strategies(
     first: FromDay = None,
     last: ToDay = None,
 ) -> list[StrategyRow]:
-    with database() as db:
+    with one_moment(database) as db:
         account = require_account(db, settings)
         everything = performance.all_days(db, account.id, _latest(db, account))
         period, _, _ = _choose(everything, first, last)
@@ -462,7 +464,7 @@ def coin_over_time(
     first: FromDay = None,
     last: ToDay = None,
 ) -> list[CoinDay]:
-    with database() as db:
+    with one_moment(database) as db:
         account = require_account(db, settings)
         now = _latest(db, account)
         period, _, _ = _choose(performance.all_days(db, account.id, now), first, last)

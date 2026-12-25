@@ -1,5 +1,6 @@
 """The sync program itself: one at a time, visible while it runs, and quick to stop."""
 
+import json
 import threading
 import time
 from collections.abc import Iterator
@@ -10,7 +11,10 @@ import httpx2
 import pytest
 from sqlalchemy import Engine, func, select
 from sqlalchemy.exc import OperationalError
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.server import ServerConnection
 
+from app.binance import stream
 from app.core import programs
 from app.core.db import Database
 from app.core.models import Program
@@ -30,14 +34,14 @@ from app.portfolio.sync import MISTAKE
 from app.portfolio.worker import LOCK, NAME, Worker
 from conftest import Only
 from owner import Clock, Owner
+from sockets import open_server
 from stand_in import QuickWorker, StandIn
 
 HOUR = timedelta(hours=1)
 
 
 @pytest.fixture
-def running(worker: QuickWorker, monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Thread]:
-    monkeypatch.setattr(worker_module, "PRICES_EVERY", 0.05)
+def running(worker: QuickWorker) -> Iterator[threading.Thread]:
     thread = threading.Thread(target=worker.run, daemon=True)
     thread.start()
     yield thread
@@ -136,11 +140,71 @@ def test_it_does_everything_by_itself(
     # It checks the key, reads the history and works out the figures.
     wait_for(lambda: value() == 50000)
     owner.assert_adds_up(me)
-    # Meanwhile, the other thread keeps the prices of now fresh.
+    # Meanwhile, another thread keeps the prices of now fresh.
     wait_for(lambda: price() == 50000)
     stand_in.set_prices(btc, {clock.now - timedelta(days=9): "51000"})
+    clock.advance(seconds=2)
     wait_for(lambda: price() == 51000)
     assert value() == 50000
+
+
+def test_prices_arrive_within_a_moment(
+    owner: Owner,
+    stand_in: StandIn,
+    clock: Clock,
+    only: Only,
+    worker_settings: WorkerSettings,
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a real connection and a clock that moves. What the messages say is in the database."""
+
+    class Hearing(QuickWorker):
+        _hear_prices = Worker._hear_prices
+
+    sent: list[int] = []
+
+    def talk(connection: ServerConnection) -> None:
+        for price in range(50001, 60000):
+            data = {"e": "24hrMiniTicker", "s": "BTCUSDT", "c": str(price)}
+            try:
+                connection.send(json.dumps({"stream": "btcusdt@miniTicker", "data": data}))
+            except ConnectionClosed:
+                return
+            sent.append(price)
+            time.sleep(0.3)
+
+    def price() -> Decimal:
+        with owner.database() as db:
+            found = db.scalar(select(CurrentPrice.usdt).where(CurrentPrice.asset == "BTC"))
+            return found or Decimal(0)
+
+    only("deposits")
+    btc = stand_in.add_pair("BTC", "USDT")
+    stand_in.set_prices(btc, {clock.now - timedelta(days=9): "50000"})
+    me = owner.open_account(1)
+    me.set_funds(BTC="1")
+    owner.connect(me)
+    before = stand_in.paths().count("/api/v3/ticker/price")
+    began, started = clock.now, time.monotonic()
+    with open_server(talk) as address:
+        monkeypatch.setitem(stream.PRICES, "real", address)
+        worker = Hearing(
+            worker_settings,
+            engine,
+            http=stand_in.http,
+            now=lambda: began + timedelta(seconds=time.monotonic() - started),
+        )
+        thread = threading.Thread(target=worker.run, daemon=True)
+        thread.start()
+        wait_for(lambda: len(sent) >= 8)
+        # The one that was sent last can still be on its way.
+        wait_for(lambda: price() >= sent[-1] - 1)
+        worker.stop()
+        thread.join(3)
+        assert not thread.is_alive()
+    # Once at the beginning, and once for the figures.
+    assert stand_in.paths().count("/api/v3/ticker/price") - before <= 2
 
 
 def test_a_long_wait_ends_when_you_disconnect_or_the_program_stops(

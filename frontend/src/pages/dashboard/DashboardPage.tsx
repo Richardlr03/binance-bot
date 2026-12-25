@@ -1,8 +1,9 @@
 import { keepPreviousData, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { type Dashboard, dashboardQuery, daysQuery } from "../../api/dashboard";
+import { live } from "../../api/live";
 import { statusQuery } from "../../api/status";
-import { formatMoment } from "../../lib/dates";
+import { formatExactly } from "../../lib/dates";
 import { formatMoney } from "../../lib/money";
 import { Page, Pane } from "../../shell/Frame";
 import { explainMissing, list } from "../../ui/Missing";
@@ -10,11 +11,11 @@ import { Attention } from "../../ui/Notice";
 import { To } from "../NothingYet";
 import { DashboardView } from "./DashboardView";
 
-/** New prices come in every 10 seconds, so something is wrong when they are older than this. */
-const OLD = 2 * 60 * 1000;
+/** New prices come about once a second, so something is wrong when the last one is this old. */
+const OLD = 30_000;
 
 export function DashboardPage() {
-  const { data, error, dataUpdatedAt } = useSuspenseQuery(dashboardQuery);
+  const { data, error, dataUpdatedAt } = useSuspenseQuery(live(dashboardQuery));
   const { data: status } = useSuspenseQuery(statusQuery);
   const days = useQuery({
     ...daysQuery(data?.figures.worked_out_at ?? null),
@@ -24,7 +25,7 @@ export function DashboardPage() {
   const pricesAt = data?.prices_at ?? null;
   const isOld = pricesAt !== null && dataUpdatedAt - Date.parse(pricesAt) > OLD;
   return (
-    <Page title="Dashboard" note={pricesAt ? `Prices of ${formatMoment(pricesAt)}` : undefined}>
+    <Page title="Dashboard" note={pricesAt ? `Prices of ${formatExactly(pricesAt)}` : undefined}>
       <Notices
         problems={[
           (error ?? days.error)?.message,

@@ -1,5 +1,8 @@
 """Database connections."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -22,3 +25,11 @@ def make_engine(settings: Settings, *, check_first: bool = True) -> Engine:
 def make_database(engine: Engine) -> Database:
     """Use as `with database.begin() as db:`. It commits at the end, or rolls back on an error."""
     return sessionmaker(engine, expire_on_commit=False)
+
+
+@contextmanager
+def one_moment(database: Database) -> Iterator[Session]:
+    """For reading several things that belong together, while the other programs go on saving."""
+    with database() as db:
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        yield db

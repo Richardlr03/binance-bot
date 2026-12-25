@@ -1,9 +1,8 @@
 """The sync program, which reads your history and the current prices from Binance.
 
 It runs next to the web API and takes its work from the database: a key to check, a sync that you
-asked for, or the next one on the schedule. After that it works out the figures again. A second
-thread keeps the current prices fresh, and a third one notices when something happens in your
-account.
+asked for, or the next one on the schedule. After that it works out the figures again. Other threads
+keep the current prices fresh, and notice when something happens in your account.
 """
 
 import logging
@@ -27,6 +26,7 @@ from app.portfolio import figures
 from app.portfolio.checks import KeyChecker
 from app.portfolio.connection import current_account, current_credential, request_sync
 from app.portfolio.listener import Listener
+from app.portfolio.live_prices import LivePrices
 from app.portfolio.models import BinanceCredential, SyncJob, SyncRun
 from app.portfolio.refresh import Refresher
 from app.portfolio.report import last_run, next_sync
@@ -37,7 +37,6 @@ logger = logging.getLogger(__name__)
 NAME = "sync"
 LOCK = 7_146_302_118
 LOOK_EVERY = 1
-PRICES_EVERY = 10
 # After a new key could not be checked.
 RETRY_CHECK = timedelta(seconds=30)
 # After the figures could not be worked out, because of Binance or because of this app.
@@ -72,6 +71,7 @@ class Worker:
             self._kind, self._database, settings.sealing_private_key, http, pacer, now
         )
         self._refresher = Refresher(self._kind, self._database, http, pacer, now)
+        self.prices = LivePrices(self._kind, self._database, http, pacer, now)
         self._listener = Listener(
             self._kind, self._database, settings.sealing_private_key, http, pacer, now
         )
@@ -105,7 +105,8 @@ class Worker:
                 args=(self._database, NAME, started_at, self._now, done),
                 daemon=True,
             ),
-            threading.Thread(target=self._keep_prices_fresh, args=(done,), daemon=True),
+            threading.Thread(target=self.prices.keep_asking, args=(done,), daemon=True),
+            threading.Thread(target=self._hear_prices, args=(done,), daemon=True),
             threading.Thread(target=self._notice_what_happens, args=(done,), daemon=True),
         ]
         for helper in helpers:
@@ -194,6 +195,7 @@ class Worker:
                 self._now,
             )
             carry_out(run, lambda: self._watch(run_id))
+            self.prices.ask_soon()
         except BinanceProblem as problem:
             self._fail(run_id, str(problem))
         except (RunStopped, OperationalError):
@@ -264,26 +266,8 @@ class Worker:
             if credential.status == "checking" or (run is not None and run.status == "waiting"):
                 raise RunStopped
 
-    def refresh_prices(self) -> None:
-        with self._database() as db:
-            credential = current_credential(db, self._kind)
-        if credential is None or credential.account_id is None:
-            return
-        try:
-            self._refresher.prices(credential.account_id)
-        except RunStopped:
-            pass
-        except BinanceProblem as problem:
-            logger.warning("The current prices could not be read. %s", problem)
+    def _hear_prices(self, done: threading.Event) -> None:
+        self.prices.keep_listening(done)
 
     def _notice_what_happens(self, done: threading.Event) -> None:
         self._listener.run(done)
-
-    def _keep_prices_fresh(self, done: threading.Event) -> None:
-        while not done.wait(PRICES_EVERY):
-            try:
-                self.refresh_prices()
-            except OperationalError:
-                logger.warning("The database cannot be reached.")
-            except Exception:
-                logger.exception("Reading the current prices failed")

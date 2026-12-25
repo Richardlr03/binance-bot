@@ -425,7 +425,7 @@ Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored 
 | `balances` | account_id, wallet, asset, free, locked, as_of | |
 | `trading_pairs` | symbol, base_asset, quote_asset, status, rules, updated_at | Shared by all accounts. `rules` is what an order has to respect |
 | `prices` | account_kind, asset, at, usdt, pairs | What a coin was worth at a full minute or at the end of a day. Never changes. `pairs` says where the price comes from. Demo Trading has prices of its own |
-| `current_prices` | account_kind, asset, usdt, at | Replaced every few seconds |
+| `current_prices` | account_kind, asset, usdt, at | Replaced about once a second |
 | `candles` | account_kind, symbol, interval, open_time, open, high, low, close, volume | For the strategies. Complete ones only. Demo Trading has candles of its own |
 
 **History: what Binance returned, and what is worked out from it**

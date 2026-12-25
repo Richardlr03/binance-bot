@@ -56,6 +56,7 @@ export interface Dashboard {
   };
   /** Null until the figures were worked out for the first time. */
   today: DaySummary | null;
+  /** Null as well while you have nothing but USDT. */
   prices_at: string | null;
   /** Most valuable first. */
   holdings: Holding[];

@@ -23,7 +23,10 @@ export interface Risk {
   /** Null until you have set them. There are no built-in values. */
   limits: Limits | null;
   saved_at: string | null;
-  /** The rest is from the engine's last look at your account, and null until there was one. */
+  /**
+   * The rest is from the engine's last look at your account, with the newest prices. Null until there
+   * was one.
+   */
   at: string | null;
   free: string | null;
   equity: string | null;

@@ -1,9 +1,9 @@
 """What the pages show about the bot as it is now. It only reads."""
 
 from collections import defaultdict
-from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from hashlib import sha256
 
@@ -16,6 +16,7 @@ from app.core.settings import AccountKind
 from app.engine.models import (
     BotState,
     Buy,
+    BuyClose,
     DailyRisk,
     Evaluation,
     OrderEvent,
@@ -31,11 +32,16 @@ from app.engine.state import ENGINE
 from app.engine.view import Overview, from_saved
 from app.portfolio.connection import current_credential
 from app.portfolio.models import Figures, SyncRun
+from app.portfolio.prices import load_current
 from app.risk.limits import Limits
 from app.risk.settings import current_limits
 
 ZERO = Decimal(0)
 DAY = timedelta(days=1)
+# The engine looks at the best offer, and the newest price is that of the last trade. They hardly
+# differ, but a page should not switch between them all the time. So the newest price is used unless
+# it is older than the engine's by this much, because the program that reads it is not running.
+MAY_BE_OLDER = timedelta(seconds=15)
 
 
 def why_not_start(db: Session, kind: AccountKind, now: datetime) -> str | None:
@@ -52,11 +58,27 @@ def why_not_start(db: Session, kind: AccountKind, now: datetime) -> str | None:
     return None
 
 
-def last_seen(state: BotState, account_id: int) -> Overview | None:
-    """Your account at the engine's last look, unless that was at another account."""
+def last_seen(db: Session, kind: AccountKind, state: BotState, account_id: int) -> Overview | None:
+    """Your account at the engine's last look, but with the newest prices.
+
+    None when that look was at another account. This is only for the pages: before every run and
+    every order, the engine reads the prices from Binance itself.
+    """
     if state.account is None or state.account.get("account_id") != account_id:
         return None
-    return from_saved(state.account)
+    seen = from_saved(state.account)
+    newest = {
+        coin: price
+        for coin, price in load_current(db, kind).items()
+        if price.usdt is not None and price.at > seen.at - MAY_BE_OLDER
+    }
+    at, positions = seen.at, dict(seen.positions)
+    for symbol, position in seen.positions.items():
+        price = newest.get(position.coin)
+        if price is not None and price.usdt is not None:
+            positions[symbol] = replace(position, price=price.usdt)
+            at = max(at, price.at)
+    return replace(seen, at=at, positions=positions)
 
 
 def last_change(db: Session) -> str:
@@ -193,34 +215,49 @@ def open_buys(db: Session, account_id: int, seen: Overview | None) -> list[BuyNo
 # --- Results and limits ---
 
 
-def result_today(db: Session, account_id: int, now: datetime) -> Decimal | None:
+def result_today(
+    db: Session, account_id: int, now: datetime, open_now: Sequence[BuyNow]
+) -> Decimal | None:
     """What the buys of all strategies won or lost since 00:00 UTC, sold or not.
 
-    It is unknown while the engine has not looked at an open buy since then.
+    It is unknown while the engine has not looked since then, because only after that it is certain
+    what they were worth at 00:00.
     """
     today = now.date()
-    by_day = {
-        day: (realised, unrealised)
-        for day, realised, unrealised in db.execute(
-            select(
-                StrategyDay.day,
-                func.sum(StrategyDay.realised_pnl),
-                func.sum(StrategyDay.unrealised_pnl),
-            )
+    sold = db.scalar(
+        select(func.sum(BuyClose.realised_pnl))
+        .join(Buy, Buy.id == BuyClose.buy_id)
+        .where(
+            Buy.account_id == account_id,
+            BuyClose.closed_at >= datetime.combine(today, time(), UTC),
+        )
+    )
+    if sold is None and not open_now:
+        return ZERO
+    unrealised = {
+        day: amount
+        for day, amount in db.execute(
+            select(StrategyDay.day, func.sum(StrategyDay.unrealised_pnl))
             .where(StrategyDay.account_id == account_id, StrategyDay.day.in_((today - DAY, today)))
             .group_by(StrategyDay.day)
         )
     }
-    if today not in by_day:
-        is_open = select(Buy.id).where(Buy.account_id == account_id, Buy.closed_at.is_(None))
-        return None if db.scalar(is_open.limit(1)) else ZERO
-    realised, unrealised = by_day[today]
-    _, before = by_day.get(today - DAY, (ZERO, ZERO))
-    return realised + unrealised - before
+    open_results = [buy.unrealised for buy in open_now if buy.unrealised is not None]
+    if today not in unrealised or len(open_results) < len(open_now):
+        return None
+    return (sold or ZERO) + sum(open_results, ZERO) - unrealised.get(today - DAY, ZERO)
 
 
 def risk_today(db: Session, account_id: int, now: datetime) -> DailyRisk | None:
     return db.get(DailyRisk, (account_id, now.date()))
+
+
+def account_today(today: DailyRisk, seen: Overview | None) -> Decimal:
+    """What your whole account won or lost since 00:00 UTC, with the prices of `seen`.
+
+    The engine saves both at the same look, so nothing but the prices can differ.
+    """
+    return today.pnl + (seen.equity - today.equity if seen else ZERO)
 
 
 @dataclass(frozen=True)
