@@ -9,8 +9,8 @@ from pydantic import AwareDatetime, BaseModel
 from app.api.amounts import Exact, Rounded
 from app.api.deps import CurrentDatabase, CurrentSettings, require_account, require_sign_in
 from app.portfolio import activity
-from app.portfolio.activity import OrderState, Page, Side, Wanted
-from app.portfolio.models import Role, TransactionType
+from app.portfolio.activity import Kind, OrderState, Page, Side, Wanted
+from app.portfolio.models import Role
 
 public = APIRouter(prefix="/api")
 private = APIRouter(prefix="/api", dependencies=[Depends(require_sign_in)])
@@ -26,12 +26,16 @@ class Amount(BaseModel):
 
 
 class TransactionRow(BaseModel):
-    id: int
-    type: TransactionType
+    """All trades of an order together, or anything else that happened."""
+
+    id: str
+    type: Kind
     occurred_at: datetime
-    symbol: str | None
-    # As text, because it can be too long for a number in a browser.
-    order_id: str | None
+    # The coin that was bought or sold, or that came or went.
+    coin: str | None
+    # The average, when an order was filled in parts.
+    price: Rounded | None
+    price_in: str
     by_hand: bool
     note: str | None
     amounts: list[Amount]
@@ -48,7 +52,7 @@ class TransactionList(BaseModel):
 
 
 class TypeCount(BaseModel):
-    type: TransactionType
+    type: Kind
     count: int
 
 
@@ -59,6 +63,10 @@ class Choices(BaseModel):
 
 class OrderRow(BaseModel):
     symbol: str
+    # The coin that it buys or sells, and what its prices are in.
+    coin: str | None
+    price_in: str | None
+    # As text, because it can be too long for a number in a browser.
     order_id: str
     side: str
     type: str
@@ -106,7 +114,7 @@ def transactions(
     database: CurrentDatabase,
     wanted: WantedRows,
     page: WantedPage,
-    kind: Annotated[TransactionType | None, Query(alias="type")] = None,
+    kind: Annotated[Kind | None, Query(alias="type")] = None,
     with_fee: bool = False,
 ) -> TransactionList:
     with database() as db:
@@ -119,15 +127,16 @@ def transactions(
             fees_without_value=found.fees_without_value,
             rows=[
                 TransactionRow(
-                    id=row.transaction.id,
-                    type=row.transaction.type,
-                    occurred_at=row.transaction.occurred_at,
-                    symbol=row.transaction.symbol,
-                    order_id=str(row.transaction.order_id) if row.transaction.order_id else None,
-                    by_hand=row.transaction.origin == "manual",
-                    note=row.transaction.note,
+                    id=row.id,
+                    type=row.kind,
+                    occurred_at=row.occurred_at,
+                    coin=row.coin,
+                    price=row.price,
+                    price_in=row.price_in,
+                    by_hand=row.by_hand,
+                    note=row.note,
                     amounts=[
-                        Amount.model_validate(entry, from_attributes=True) for entry in row.entries
+                        Amount.model_validate(part, from_attributes=True) for part in row.parts
                     ],
                     profit=row.profit,
                 )
@@ -143,7 +152,7 @@ def choices(settings: CurrentSettings, database: CurrentDatabase) -> Choices:
         account = require_account(db, settings)
         found = activity.choices(db, account.id)
         return Choices(
-            types=[TypeCount(type=kind, count=count) for kind, count in found.types.items()],
+            types=[TypeCount(type=kind, count=count) for kind, count in found.kinds.items()],
             coins=found.coins,
         )
 
@@ -166,6 +175,8 @@ def orders(
             rows=[
                 OrderRow(
                     symbol=row.symbol,
+                    coin=row.coin,
+                    price_in=row.price_in,
                     order_id=str(row.order_id),
                     side=row.side,
                     type=row.type,

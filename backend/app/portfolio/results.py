@@ -2,6 +2,7 @@
 
 A trade is a Spot order that was filled, at least in part, or a convert. It closes when it sells a
 coin, because then its result is known. Selling money, such as USDT for another coin, is not that.
+When the bot opens a short, the result is known when it buys the coins back.
 """
 
 from collections.abc import Collection, Iterable, Mapping
@@ -23,6 +24,9 @@ type Source = Literal["pair", "convert", "other exchange", "fees", "rewards"]
 
 NOTHING = Decimal(0)
 TRADES = ("trade", "convert")
+CLOSING = ("sale", "short")
+# What the coins had cost. For a short, it is always known what selling them had brought.
+IS_KNOWN = or_(LotDisposal.lot_number.is_not(None), LotDisposal.kind == "short")
 
 
 @dataclass(frozen=True)
@@ -79,12 +83,12 @@ def closed_trades(db: Session, account_id: int, period: Period) -> tuple[list[Cl
             LotDisposal.asset,
             func.sum(LotDisposal.realised_pnl),
             func.sum(LotDisposal.held_seconds * LotDisposal.quantity) / quantity,
-            func.bool_and(LotDisposal.lot_number.is_not(None)),
+            func.bool_and(IS_KNOWN),
         )
         .join(Transaction, Transaction.id == LotDisposal.transaction_id)
         .where(
             _in_period(account_id, period),
-            LotDisposal.kind == "sale",
+            LotDisposal.kind.in_(CLOSING),
             LotDisposal.asset.not_in(MONEY),
             Transaction.type.in_(TRADES),
         )
@@ -175,11 +179,11 @@ def by_pair(
             func.sum(LotDisposal.realised_pnl),
         )
         .outerjoin(Transaction, Transaction.id == LotDisposal.transaction_id)
-        .where(_in_period(account_id, period), LotDisposal.kind.in_(("sale", "fee", "reward")))
+        .where(_in_period(account_id, period), LotDisposal.kind.in_((*CLOSING, "fee", "reward")))
         .group_by(LotDisposal.kind, Transaction.type, LotDisposal.symbol)
     )
     for kind, sold_by, symbol, realised in gains:
-        if kind == "sale":
+        if kind in CLOSING:
             result(_source(sold_by, symbol), symbol).realised += realised
         else:
             # A coin that you pay with has its own gain or loss since you got it.

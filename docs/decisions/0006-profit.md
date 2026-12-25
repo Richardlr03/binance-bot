@@ -1,7 +1,8 @@
 # 6. How profit is worked out
 
 **Decided:** 24 December 2026, Phase 3. It fills in the details that section 7 of
-[the plan](../proposal.md) leaves open.
+[the plan](../proposal.md) leaves open. Changed on 25 December 2026: a trade of the bot counts for the
+position that it opens or closes, as [decision 9](0009-long-and-short.md) explains.
 
 The arithmetic is in `backend/app/portfolio/profit.py`. It reads nothing and saves nothing, so tests
 can check it against examples worked out by hand.
@@ -10,7 +11,7 @@ can check it against examples worked out by hand.
 
 ```
 portfolio value − (put in − taken out)
-    = realised P&L + unrealised P&L + rewards
+    = realised P&L + unrealised P&L + interest and airdrops
       + gains on coins you withdrew − withdrawal fees
 ```
 
@@ -33,8 +34,11 @@ made-up histories, also for random ones in which records are missing.
 
 ## What coins cost
 
-- **The oldest coins count as sold first**, over all your wallets together. Moving coins between
-  wallets changes nothing.
+- **When you trade by hand, the oldest coins count as sold first**, over all your wallets together.
+  Moving coins between wallets changes nothing. Coins that a long of the bot bought come last.
+- **When the bot closes a long, exactly the coins of that long are sold.**
+- **What an open short got is taken off the cost of its coin** until the coins are bought back. Buying
+  them back closes a trade, and its result is that of the short.
 - **A purchase costs what you paid, with its fees.** The fees of a sale are taken off its result.
 - **A fee in BNB is a small sale of BNB.** Its value belongs to the trade. If that BNB had cost less,
   the difference is a gain of its own.
@@ -48,7 +52,7 @@ made-up histories, also for random ones in which records are missing.
 | The virtual coins you start with in Demo Trading | Put in |
 | A withdrawal, or coins that you send to someone | Taken out, at the market price. A gain on those coins has a line of its own |
 | Money that a card or a bank paid for a purchase | Put in, and spent at once |
-| Interest, airdrops and other rewards | Rewards, at the market price on arrival. Later changes of that price are normal profit |
+| Interest, airdrops and other rewards | On the line "Interest and airdrops", at the market price on arrival. Later changes of that price are normal profit |
 
 ## When something is missing
 
@@ -75,8 +79,9 @@ Nothing is made up. The figures that a gap affects are marked, and the page says
 
 ## Trading statistics
 
-- **A closed trade is an order or a convert that sold a coin.** Its result is what it brought, without
-  its fees and without the cost of the coins.
+- **A closed trade is an order or a convert that sold a coin**, or an order that bought coins back to
+  close a short. Its result is what it brought, without its fees and without the cost of the coins.
+  An order that opens a short closes nothing.
 - **Money is not a coin here.** Exchanging USDC for USDT closes no trade.
 - **A sale of coins without a known cost is left out**, and the page says how many there were. So are
   small balances turned into BNB, card sales and P2P trades. Their results are part of your realised
@@ -111,5 +116,5 @@ reference.
 - **Fees.** Binance does not say whether its figures include them. Here they always do.
 - **Airdrops.** Binance gives them
   [a cost of 0](https://www.binance.com/en/support/faq/detail/178e5c736a0c42529ac1ea2e89b0dc88), so
-  their whole value is part of its P&L. Here it is on the line for rewards.
+  their whole value is part of its P&L. Here it is on the line for interest and airdrops.
 - **Days.** Both begin at 00:00. Here that is UTC. Binance's page does not name a time zone.

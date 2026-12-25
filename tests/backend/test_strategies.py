@@ -17,20 +17,12 @@ import pytest
 from pydantic import Field
 
 from app.core.forms import WrongValues
-from app.strategies import Signal, StrategyParams
+from app.strategies import OpenPosition, Signal, StrategyParams
 from app.strategies.fields import CannotShow, check_values, describe
 from app.strategies.files import read_folder
-from app.strategies.interface import (
-    INTERVALS,
-    Candle,
-    DataNeeded,
-    Holding,
-    OpenBuy,
-    Price,
-    Snapshot,
-    length,
-)
+from app.strategies.interface import INTERVALS, Candle, DataNeeded, Price, Snapshot, length
 from app.strategies.process import FoundFile, Stopping, StrategyProblem, StrategyProcess
+from app.strategies.wire import Answer
 
 NOW = datetime(2026, 3, 2, 9, tzinfo=UTC)
 SNAPSHOT = Snapshot(
@@ -47,9 +39,12 @@ SNAPSHOT = Snapshot(
         ),
     ),
     price=Price(Decimal("48049.99"), Decimal(48050), Decimal(48050), 0.4),
-    open_buys=(OpenBuy(7, Decimal(47000), Decimal("0.01"), NOW, Decimal(45000), None),),
-    holding=Holding(Decimal("0.01"), Decimal(2)),
+    open_positions=(
+        OpenPosition(7, "long", Decimal(47000), Decimal("0.01"), NOW, Decimal(45000), None),
+        OpenPosition(8, "short", Decimal(49000), Decimal("0.02"), NOW, Decimal(51000), None),
+    ),
     cash_available=Decimal("1234.56"),
+    coins_available=Decimal(2),
 )
 START = """
 from decimal import Decimal
@@ -83,15 +78,24 @@ UNUSABLE: list[tuple[str, str]] = [
 ]
 # What `evaluate` does, and how that is explained.
 MISTAKES: list[tuple[str, str]] = [
-    ("return None", "evaluate() must return Signal.hold(...), .buy(...) or .sell(...)."),
+    ("return None", "evaluate() must return Signal.hold(...), .open_long(...), .open_short(...)"),
+    ("return [Signal.hold('x'), 'y']", "or .close(...), or a list of them."),
+    ("return []", 'To do nothing, return Signal.hold("why").'),
+    ("return [Signal.hold('x')] * 2", "Signal.hold(...) cannot be in one list with other signals."),
+    ("return [Signal.open_long('x')] * 51", "cannot return more than 50 signals."),
+    (
+        "return [Signal.close('x', 7, 0.5), Signal.close('x', ctx.longs[0])]",
+        "evaluate() cannot close the same position twice in one list.",
+    ),
     ("return Signal.hold('')", "ValueError: Give a reason"),
-    ("return Signal.buy('x', stop_loss=-1)", "ValueError: stop_loss must be more than 0."),
-    ("return Signal.buy('x', stop_loss=float('nan'))", "stop_loss must be more than 0."),
-    ("return Signal.buy('x', take_profit='high')", "take_profit must be a number."),
-    ("return Signal.sell('x')", "either buys=[...] or fraction=..."),
-    ("return Signal.sell('x', fraction=1.01)", "fraction cannot be more than 1"),
-    ("return Signal.sell('x', fraction=0)", "fraction must be more than 0"),
-    ("return Signal.sell('x', buys=[])", "buys must be a list of open buys"),
+    ("return Signal.open_long('x', stop_loss=-1)", "ValueError: stop_loss must be more than 0."),
+    ("return Signal.open_long('x', stop_loss=float('nan'))", "stop_loss must be more than 0."),
+    ("return Signal.open_short('x', take_profit='low')", "take_profit must be a number."),
+    ("return Signal.close('x')", "missing 1 required positional argument: 'position'"),
+    ("return Signal.close('x', ctx.longs)", "position must be an open position"),
+    ("return Signal.close('x', True)", "position must be an open position"),
+    ("return Signal.close('x', 7, fraction=1.01)", "fraction cannot be more than 1"),
+    ("return Signal.close('x', 7, fraction=0)", "fraction must be more than 0"),
     ("ctx.memory['x'] = {1, 2}\nreturn Signal.hold('x')", "ctx.memory can keep numbers"),
     ("ctx.memory['x'] = 1 / 3e-320 * 9\nreturn Signal.hold('x')", "ctx.memory cannot keep inf"),
     ("ctx.memory['x'] = 'x' * 200_000\nreturn Signal.hold('x')", "ctx.memory is larger than"),
@@ -101,6 +105,11 @@ MISTAKES: list[tuple[str, str]] = [
     ("import sys\nsys.exit('bye')", "SystemExit: bye"),
     ("import os\nos._exit(9)", "The program that runs your strategies crashed (code 9)."),
 ]
+
+
+def only(answer: Answer) -> Signal:
+    [signal] = answer.signals
+    return signal
 
 
 class Folder:
@@ -226,7 +235,7 @@ class Dips(Strategy):
     assert needed == DataNeeded("4h", 30)
     values = {"lookback": 30, "fall": "0.0500"}
     answer = folder.process.evaluate("mine", found.code_hash, values, SNAPSHOT, {})
-    assert answer.signal.reason == "30 0.0500"
+    assert only(answer).reason == "30 0.0500"
     with pytest.raises(StrategyProblem, match=r"settings do not fit\. lookback: Field required"):
         folder.process.needs("mine", found.code_hash, {})
 
@@ -242,8 +251,9 @@ def test_shared_code_comes_from_the_folder(folder: Folder) -> None:
     folder.write("_shared", "from decimal import Decimal\nHALF = Decimal('0.5')")
     # Also when it has the name of something else.
     folder.write("json", START + HOLDS)
-    answer = folder.run("return Signal.sell('half', fraction=HALF)", top="from _shared import HALF")
-    assert answer.signal.fraction == Decimal("0.5")
+    body = "return Signal.close('half', ctx.longs[0], fraction=HALF)"
+    answer = folder.run(body, top="from _shared import HALF")
+    assert only(answer).fraction == Decimal("0.5")
     assert folder.look("json").error is None
 
 
@@ -261,17 +271,18 @@ def test_a_file_that_cannot_be_used(full_of_mistakes: Folder, number: int) -> No
 def test_what_a_strategy_sees_is_exact(folder: Folder) -> None:
     answer = folder.run(
         """
-        [candle], [buy] = ctx.candles, ctx.open_buys
+        [candle], [long], [short] = ctx.candles, ctx.longs, ctx.shorts
+        assert ctx.open_positions == (long, short)
         seen = [ctx.symbol, ctx.time.isoformat(), candle.close, candle.open_time.isoformat(),
-                ctx.price.bid, ctx.price.ask, ctx.price.last, ctx.price.age, buy.id, buy.price,
-                buy.quantity, buy.stop_loss, buy.take_profit, ctx.holding.bought,
-                ctx.holding.already_held, ctx.cash_available]
+                ctx.price.bid, ctx.price.ask, ctx.price.last, ctx.price.age,
+                long.id, long.side, long.price, long.quantity, long.stop_loss, long.take_profit,
+                short.id, short.side, ctx.cash_available, ctx.coins_available]
         return Signal.hold(" ".join(str(value) for value in seen))
         """
     )
-    assert answer.signal.reason == (
+    assert only(answer).reason == (
         "BTCUSDT 2026-03-02T09:00:00+00:00 48050.123456789012345678 2026-03-02T08:00:00+00:00 "
-        "48049.99 48050 48050 0.4 7 47000 0.01 45000 None 0.01 2 1234.56"
+        "48049.99 48050 48050 0.4 7 long 47000 0.01 45000 None 8 short 1234.56 2"
     )
 
 
@@ -281,37 +292,57 @@ def test_numbers_come_without_zeros_at_the_end(folder: Folder) -> None:
     long = replace(
         SNAPSHOT,
         candles=(replace(candle, high=Decimal("48100.500000000000000000")),),
-        cash_available=Decimal("1200.000000000000000000"),
-        holding=Holding(Decimal("0E-18"), Decimal("12345678901234567890.123456789012345678")),
+        cash_available=Decimal("0E-18"),
+        coins_available=Decimal("12345678901234567890.123456789012345678"),
     )
     code_hash = folder.evaluates(
         """
-        seen = [ctx.candles[0].high, ctx.cash_available, ctx.holding.bought,
-                ctx.holding.already_held]
+        seen = [ctx.candles[0].high, ctx.cash_available, ctx.coins_available]
         return Signal.hold(" ".join(str(value) for value in seen),
-                           indicators={"limit": ctx.cash_available.normalize()})
+                           indicators={"limit": Decimal(1200).normalize()})
         """
     )
-    signal = folder.process.evaluate("mine", code_hash, {}, long, {}).signal
-    assert signal.reason == "48100.5 1200 0 12345678901234567890.123456789012345678"
+    signal = only(folder.process.evaluate("mine", code_hash, {}, long, {}))
+    assert signal.reason == "48100.5 0 12345678901234567890.123456789012345678"
     assert signal.indicators == {"limit": "1200"}
 
 
 def test_every_kind_of_signal(folder: Folder) -> None:
-    buy = folder.run(
-        "return Signal.buy('up', stop_loss=ctx.price.bid * Decimal('0.9'), take_profit=60000.5,"
-        " indicators={'rsi': 28.123, 'trend': True, 'none': None})"
-    ).signal
-    assert (buy.kind, buy.stop_loss, buy.take_profit) == (
-        "buy",
-        Decimal("43244.991"),
-        Decimal("60000.5"),
+    long = only(
+        folder.run(
+            "return Signal.open_long('up', stop_loss=ctx.price.bid * Decimal('0.9'),"
+            " take_profit=60000.5, indicators={'rsi': 28.123, 'trend': True, 'none': None})"
+        )
     )
-    assert buy.indicators == {"rsi": "28.123", "trend": True, "none": None}
-    sell = folder.run("return Signal.sell('down', buys=[*ctx.open_buys, 9, 9])").signal
-    assert (sell.kind, sell.buys, sell.fraction) == ("sell", (7, 9), None)
-    part = folder.run("return Signal.sell('down', fraction=1)").signal
-    assert (part.buys, part.fraction) == (None, Decimal(1))
+    assert long == Signal(
+        "open long",
+        "up",
+        stop_loss=Decimal("43244.991"),
+        take_profit=Decimal("60000.5"),
+        indicators={"rsi": "28.123", "trend": True, "none": None},
+    )
+    short = only(folder.run("return Signal.open_short('down', stop_loss=50000)"))
+    assert short == Signal("open short", "down", stop_loss=Decimal(50000))
+    close = only(folder.run("return Signal.close('enough', ctx.shorts[0])"))
+    assert close == Signal("close", "enough", position=8, fraction=Decimal(1))
+    part = only(folder.run("return Signal.close('some', 9, fraction=0.25)"))
+    assert (part.position, part.fraction) == (9, Decimal("0.25"))
+
+
+def test_several_signals_stay_in_their_order(folder: Folder) -> None:
+    """Such as closing a long and opening a short in the same run."""
+    answer = folder.run(
+        """
+        closing = [Signal.close(f"close {each.id}", each) for each in ctx.open_positions]
+        return (*closing, Signal.open_short("falls", stop_loss=50000, indicators={"a": 1}))
+        """
+    )
+    assert [(signal.kind, signal.reason) for signal in answer.signals] == [
+        ("close", "close 7"),
+        ("close", "close 8"),
+        ("open short", "falls"),
+    ]
+    assert answer.signals[2].indicators == {"a": "1"}
 
 
 def test_memory_comes_back_exactly(folder: Folder) -> None:
@@ -327,7 +358,7 @@ def test_memory_comes_back_exactly(folder: Folder) -> None:
     """
     first = folder.run(body)
     second = folder.run(body, first.memory)
-    assert second.signal.reason == "1.100000000000000001"
+    assert only(second).reason == "1.100000000000000001"
 
 
 def test_nothing_else_is_remembered(folder: Folder) -> None:
@@ -335,7 +366,7 @@ def test_nothing_else_is_remembered(folder: Folder) -> None:
         self.count = getattr(self, "count", 0) + 1
         return Signal.hold(str(self.count))
     """
-    assert [folder.run(body).signal.reason for _ in range(2)] == ["1", "1"]
+    assert [only(folder.run(body)).reason for _ in range(2)] == ["1", "1"]
 
 
 @pytest.mark.parametrize("number", range(len(MISTAKES)))
@@ -345,7 +376,7 @@ def test_a_mistake_is_explained_and_the_next_run_works(
     with pytest.raises(StrategyProblem) as caught:
         full_of_mistakes.run_file(f"run{number}")
     assert MISTAKES[number][1].replace("{number}", str(number)) in str(caught.value)
-    assert full_of_mistakes.run_file("fine").signal.reason == "nothing to do"
+    assert only(full_of_mistakes.run_file("fine")).reason == "nothing to do"
 
 
 def test_one_that_never_answers_is_ended(folder: Folder) -> None:
@@ -353,7 +384,7 @@ def test_one_that_never_answers_is_ended(folder: Folder) -> None:
     begin = time.monotonic()
     assert folder.problem("while True: pass") == "It took longer than 1 seconds, so it was ended."
     assert time.monotonic() - begin < 30
-    assert folder.run("return Signal.hold('fine')").signal.reason == "fine"
+    assert only(folder.run("return Signal.hold('fine')")).reason == "fine"
 
 
 def test_the_engine_can_stop_while_a_strategy_runs(folder: Folder) -> None:
@@ -372,7 +403,7 @@ def test_changed_code_never_runs_under_the_old_hash(folder: Folder) -> None:
     with pytest.raises(StrategyProblem, match=r"mine\.py was changed just now"):
         folder.process.evaluate("mine", accepted, {}, SNAPSHOT, {})
     answer = folder.process.evaluate("mine", changed, {}, SNAPSHOT, {})
-    assert answer.signal.reason == "new"
+    assert only(answer).reason == "new"
     (folder.path / "mine.py").unlink()
     with pytest.raises(StrategyProblem, match=r"There is no file mine\.py"):
         folder.process.evaluate("mine", changed, {}, SNAPSHOT, {})
@@ -391,7 +422,7 @@ def test_it_gets_no_settings_and_its_prints_do_no_harm(
         return Signal.hold(" ".join(sorted(os.environ)).upper())
         """
     )
-    names = answer.signal.reason.split()
+    names = only(answer).reason.split()
     assert "PATH" in names
     assert not [name for name in names if "BOT" in name or "DATABASE" in name]
     printed = capfd.readouterr()
@@ -569,4 +600,4 @@ def test_candles_that_do_not_exist(make: Callable[[], object]) -> None:
 
 
 def test_a_stop_loss_from_a_calculation_with_decimals_is_kept() -> None:
-    assert Signal.buy("x", stop_loss=0.1).stop_loss == Decimal("0.1")
+    assert Signal.open_long("x", stop_loss=0.1).stop_loss == Decimal("0.1")

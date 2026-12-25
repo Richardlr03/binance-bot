@@ -130,11 +130,13 @@ class Owner:
         assert all(after.day - before.day == timedelta(days=1) for before, after in pairwise(days))
 
         owned = {coin: customer.total(coin) for coin in customer.coins()}
-        assert {coin: row.quantity for coin, row in self.assets().items()} == owned
+        coins = self.assets()
+        assert {coin: row.quantity for coin, row in coins.items() if row.quantity} == owned
         with self.database() as db:
             left = db.execute(select(Lot.asset, func.sum(Lot.remaining)).group_by(Lot.asset))
+            # The coins that an open short sold are still in your lots.
             assert {coin: amount for coin, amount in left if amount} == {
-                coin: amount for coin, amount in owned.items() if coin != "USDT"
+                coin: row.quantity + row.in_shorts for coin, row in coins.items() if coin != "USDT"
             }
 
     def history(self) -> dict[str, list[Any]]:

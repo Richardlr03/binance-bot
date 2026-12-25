@@ -5,12 +5,11 @@ can see there, so this works without a key.
 """
 
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 import httpx2
-from sqlalchemy import select
 
 from app.binance.client import Binance
 from app.binance.limits import Pacer
@@ -19,7 +18,6 @@ from app.core.settings import AccountKind
 from app.portfolio import figures, prices
 from app.portfolio.coins import USDT
 from app.portfolio.ledger import known_pairs
-from app.portfolio.models import Balance
 from app.portfolio.price_reader import FIRST_PRICE_WITHIN, PriceReader, batches
 from app.portfolio.prices import Markets, PastPrice, PriceBook
 from app.portfolio.profit import work_out
@@ -62,7 +60,7 @@ class Refresher:
         binance = Binance(self._kind, self._http, self._pacer, self._now)
         until = history.until or self._now()
         is_recent = binance.time() - until < RECENT
-        price_now = self._current(binance, account_id) if is_recent else {}
+        price_now = self._current(binance, history.coins) if is_recent else {}
         done = 0
         while True:
             if not is_recent:
@@ -75,9 +73,8 @@ class Refresher:
         with self._database.begin() as db:
             figures.save(db, account_id, history, results, self._now())
 
-    def _current(self, binance: Binance, account_id: int) -> dict[str, Decimal | None]:
+    def _current(self, binance: Binance, coins: Collection[str]) -> dict[str, Decimal | None]:
         with self._database() as db:
-            coins = {*db.scalars(select(Balance.asset).where(Balance.account_id == account_id))}
             markets = prices.open_markets(db)
         return PriceReader(binance, markets).current(coins)
 

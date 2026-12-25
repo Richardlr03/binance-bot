@@ -5,13 +5,13 @@ import { live } from "../../api/live";
 import { type LimitName, type Limits, type Risk, riskQuery, saveLimits } from "../../api/risk";
 import { useChange } from "../../api/useChange";
 import { formatExactly, formatMoment } from "../../lib/dates";
-import { formatMoney, isLess, subtract } from "../../lib/money";
+import { formatMoney, isLess, isZero, subtract } from "../../lib/money";
 import { Page, Pane } from "../../shell/Frame";
 import { Change } from "../../ui/Amount";
 import { Button } from "../../ui/Button";
 import { CodeField, Field } from "../../ui/Field";
 import { Attention, Failure } from "../../ui/Notice";
-import { Row } from "../../ui/Sum";
+import { Row, Unknown } from "../../ui/Sum";
 import { Used } from "../../ui/Used";
 import { LIMITS } from "../bot/words";
 import { To } from "../NothingYet";
@@ -54,14 +54,14 @@ export function RiskPage() {
 
 // --- The form ---
 
-const BUYING: LimitName[] = [
+const SIZE: LimitName[] = [
   "allocation_per_trade",
   "max_per_coin",
   "max_exposure",
   "min_cash_reserve",
   "max_open_positions",
 ];
-const LOSING: LimitName[] = ["risk_per_trade", "max_daily_loss", "max_slippage"];
+const LOSS: LimitName[] = ["risk_per_trade", "max_daily_loss", "max_slippage"];
 
 type Attempt = UseMutationResult<void, Error, Parameters<typeof saveLimits>[0]>;
 
@@ -88,34 +88,34 @@ function LimitsForm({ risk, attempt }: { risk: Risk; attempt: Attempt }) {
   return (
     <form onSubmit={submit} className="grid max-w-3xl gap-7">
       <fieldset className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
-        <legend className="pb-3 font-medium">How much it may buy</legend>
-        {fields(BUYING)}
+        <legend className="pb-3 font-medium">How much it may open</legend>
+        {fields(SIZE)}
       </fieldset>
       <fieldset className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
         <legend className="pb-3 font-medium">How much it may lose</legend>
-        {fields(LOSING)}
+        {fields(LOSS)}
       </fieldset>
       <fieldset className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
         <legend className="pb-3 font-medium">When a signal brings none of its own</legend>
         <Field
-          label="Stop-loss, % below the price"
+          label="Stop-loss, % from the price"
           name="default_stop_loss"
           inputMode="decimal"
           autoComplete="off"
           required={false}
           defaultValue={limits?.default_stop_loss ?? ""}
           problem={problems.default_stop_loss}
-          hint="Leave it empty for none. Then such a buy has no stop-loss, and “Risk per trade” cannot limit it."
+          hint="Below the price for a long, above it for a short. Leave it empty for none. Then such a long has no stop-loss, so “Risk per trade” cannot limit it, and such a short is not opened."
         />
         <Field
-          label="Take-profit, % above the price"
+          label="Take-profit, % from the price"
           name="default_take_profit"
           inputMode="decimal"
           autoComplete="off"
           required={false}
           defaultValue={limits?.default_take_profit ?? ""}
           problem={problems.default_take_profit}
-          hint="Leave it empty for none."
+          hint="Above the price for a long, below it for a short. Leave it empty for none."
         />
       </fieldset>
       <NeverSold kept={kept} onChange={setKept} problems={problems} />
@@ -181,8 +181,8 @@ function NeverSold({
     <fieldset className="grid gap-4">
       <legend className="pb-1 font-medium">Coins that it never sells</legend>
       <p className="max-w-prose text-muted">
-        Strategies may sell coins that you held before. What you enter here stays, whatever a
-        strategy says.
+        A short sells coins that you held before, and buys them back when it closes. What you enter
+        here is never sold, whatever a strategy says.
       </p>
       {problems.protected ? <p className="text-loss">{problems.protected}</p> : null}
       {kept.map(({ key, coin, amount }) => (
@@ -247,12 +247,15 @@ function Today({ risk: { today, in_money: inMoney } }: { risk: Risk }) {
       {today.limit_hit_at ? (
         <Attention>
           Your maximum daily loss was reached on {formatMoment(today.limit_hit_at)}, so nothing more
-          is bought today. Sales and stop-losses go on.
+          is opened today. What is open can still close.
         </Attention>
       ) : null}
       <dl>
-        <Row name="Result now">
+        <Row name="Your whole account">
           <Change value={today.result} />
+        </Row>
+        <Row name="The bot’s longs and shorts">
+          {today.positions === null ? <Unknown /> : <Change value={today.positions} />}
         </Row>
         <Limited
           name="Largest loss today"
@@ -261,15 +264,16 @@ function Today({ risk: { today, in_money: inMoney } }: { risk: Risk }) {
         />
       </dl>
       <p className="pt-3 text-small text-muted">
-        Coins that you bought yourself count too, if your strategies trade them. So a falling market
-        can reach the limit without a trade of the bot.
+        The worse one of these two counts for the limit. Your account includes coins that you bought
+        yourself, if your strategies trade them. So a falling market can reach the limit without a
+        trade of the bot.
       </p>
     </Pane>
   );
 }
 
 function InUse({ risk }: { risk: Risk }) {
-  const { free, equity, exposure, limits, in_money: inMoney, coins } = risk;
+  const { free, for_shorts: forShorts, equity, exposure, limits, in_money: inMoney, coins } = risk;
   if (free === null || equity === null || exposure === null) {
     return (
       <Pane aria-labelledby="in-use">
@@ -292,11 +296,22 @@ function InUse({ risk }: { risk: Risk }) {
         <Row name="Equity">{formatMoney(equity)}</Row>
         <Row name="Free USDT">{formatMoney(free)}</Row>
         {limits ? <Row name="Above your reserve">{above(free, limits)}</Row> : null}
+        {forShorts === null || isZero(forShorts) ? null : (
+          <Row name="Kept to buy back shorts">{formatMoney(forShorts)}</Row>
+        )}
         <Limited name="All coins" amount={exposure} limit={inMoney?.max_exposure ?? null} />
-        {coins.map(({ coin, value }) => (
-          <Limited key={coin} name={coin} amount={value} limit={inMoney?.max_per_coin ?? null} />
+        {coins.map(({ coin, value, shorts }) => (
+          <Limited
+            key={coin}
+            name={coin}
+            amount={value}
+            limit={inMoney?.max_per_coin ?? null}
+            more={
+              isZero(shorts) ? null : `${formatMoney(shorts)} of it is what shorts will buy back`
+            }
+          />
         ))}
-        <Row name="Coins held at once">
+        <Row name="Different coins">
           {counting.length}
           {limits ? ` of ${limits.max_open_positions}` : ""}
         </Row>
@@ -315,7 +330,17 @@ function above(free: string, { min_cash_reserve: reserve }: Limits): string {
 }
 
 /** "500.00 of 2,500.00", with a bar below it. */
-function Limited({ name, amount, limit }: { name: string; amount: string; limit: string | null }) {
+function Limited({
+  name,
+  amount,
+  limit,
+  more = null,
+}: {
+  name: string;
+  amount: string;
+  limit: string | null;
+  more?: string | null;
+}) {
   return (
     <div className="grid gap-1.5 py-1.5">
       <div className="flex justify-between gap-4">
@@ -330,6 +355,7 @@ function Limited({ name, amount, limit }: { name: string; amount: string; limit:
           <Used label={name} amount={amount} limit={limit} />
         </dd>
       )}
+      {more ? <dd className="text-small text-muted">{more}</dd> : null}
     </div>
   );
 }

@@ -22,14 +22,14 @@ from app.api.deps import (
 )
 from app.engine import manage, report, state
 from app.engine.manage import Entered
-from app.engine.models import Evaluation, SignalKind, StrategyFile, StrategyStatus
+from app.engine.models import StrategyFile, StrategyStatus
 from app.engine.report import StrategyNow
 from app.portfolio.connection import current_account
 from app.risk.form import show_limit
 from app.risk.limits import LimitName
 from app.risk.rules import coin_of
 from app.strategies.fields import SettingField
-from app.strategies.interface import INTERVALS, Interval, next_full
+from app.strategies.interface import INTERVALS, Interval, PositionSide, SignalKind, next_full
 
 public = APIRouter(prefix="/api")
 private = APIRouter(prefix="/api", dependencies=[Depends(require_sign_in)])
@@ -46,11 +46,18 @@ class File(BaseModel):
     error: str | None
 
 
+class Said(BaseModel):
+    kind: SignalKind
+    # Of the position that it is about.
+    side: PositionSide | None
+    reason: str
+
+
 class LastRun(BaseModel):
     id: int
     scheduled_at: datetime
-    signal: SignalKind | None
-    reason: str | None
+    # In the order of the strategy. Empty when there was no answer. Then `error` says why.
+    signals: list[Said]
     error: str | None
 
 
@@ -79,9 +86,10 @@ class Strategy(BaseModel):
     # Only while it is really going to run.
     next_run_at: datetime | None
     budget: Exact | None
-    # What its open buys cost.
+    # What its open positions were worth when they opened.
     used: Rounded
-    open_buys: int
+    open_longs: int
+    open_shorts: int
     realised: Rounded
     # Only those that are tighter than the general ones, as in the form.
     risk_limits: dict[LimitName, str]
@@ -122,6 +130,12 @@ class NewStrategy(EnteredStrategy):
 class ChangedStrategy(EnteredStrategy):
     # Only when it may spend or risk more than before.
     code: SecretStr | None = Field(default=None, max_length=20)
+
+
+class PairsToTrade(BaseModel):
+    symbols: list[str]
+    # The most of your coins that shorts can sell. A pair without any is not in it.
+    coins_for_shorts: dict[str, Exact]
 
 
 class Created(BaseModel):
@@ -221,10 +235,14 @@ def delete(
 
 
 @private.get("/pairs")
-def pairs(database: CurrentDatabase) -> list[str]:
+def pairs(settings: CurrentSettings, database: CurrentDatabase) -> PairsToTrade:
     """Those that a strategy can trade now."""
     with database() as db:
-        return manage.pairs_to_trade(db)
+        account = current_account(db, settings.binance_account)
+        return PairsToTrade(
+            symbols=manage.pairs_to_trade(db),
+            coins_for_shorts=report.coins_for_shorts(db, account.id) if account else {},
+        )
 
 
 def _strategy(found: StrategyNow, file: StrategyFile | None, runs_at: datetime | None) -> Strategy:
@@ -250,7 +268,8 @@ def _strategy(found: StrategyNow, file: StrategyFile | None, runs_at: datetime |
         next_run_at=next_full(runs_at, version.run_every) if runs_at and will_run else None,
         budget=version.budget_usdt,
         used=found.used,
-        open_buys=found.open_buys,
+        open_longs=found.open_longs,
+        open_shorts=found.open_shorts,
         realised=found.realised,
         risk_limits={
             name: show_limit(name, version.risk_limits[name])
@@ -270,11 +289,12 @@ def _strategy(found: StrategyNow, file: StrategyFile | None, runs_at: datetime |
     )
 
 
-def _last_run(run: Evaluation) -> LastRun:
+def _last_run(last: report.LastRun) -> LastRun:
     return LastRun(
-        id=run.id,
-        scheduled_at=run.scheduled_at,
-        signal=run.signal,
-        reason=run.reason,
-        error=run.error,
+        id=last.run.id,
+        scheduled_at=last.run.scheduled_at,
+        signals=[
+            Said(kind=signal.kind, side=side, reason=signal.reason) for signal, side in last.signals
+        ],
+        error=last.run.error,
     )

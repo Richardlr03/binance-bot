@@ -7,6 +7,7 @@ import {
   formatPrice,
   formatQuantity,
   isLess,
+  isZero,
 } from "../../lib/money";
 import { Pane } from "../../shell/Frame";
 import { Change } from "../../ui/Amount";
@@ -19,7 +20,9 @@ const LITTLE = "1";
 
 export function Holdings({ data }: { data: Dashboard | null }) {
   const holdings = data?.holdings ?? [];
-  const worthShowing = holdings.filter(({ price, value }) => price && !isLess(value, LITTLE));
+  const worthShowing = holdings.filter(
+    ({ price, value, in_shorts: sold }) => price && (!isLess(value, LITTLE) || !isZero(sold)),
+  );
   const others = holdings.filter((holding) => !worthShowing.includes(holding));
   return (
     <Pane aria-labelledby="holdings" className="grow">
@@ -52,7 +55,15 @@ export function Holdings({ data }: { data: Dashboard | null }) {
 
 const COLUMNS: Column<Holding>[] = [
   { name: "Coin", show: ({ asset }) => asset },
-  { name: "Amount", show: ({ quantity }) => formatQuantity(quantity) },
+  {
+    name: "Amount",
+    show: (holding) => (
+      <>
+        {formatQuantity(holding.quantity)}
+        <SoldByShorts of={holding} />
+      </>
+    ),
+  },
   { name: "Price", show: (holding) => <Price of={holding} /> },
   { name: "Value", show: ({ value }) => formatMoney(value) },
   { name: "Unrealised P&L", show: ({ unrealised }) => <Change value={unrealised} /> },
@@ -75,10 +86,20 @@ function OnPhone({ holding }: { holding: Holding }) {
         }
         right={<Change value={holding.unrealised} />}
       />
+      <SoldByShorts of={holding} />
       <div className="pt-1.5 text-small">
         <Share ratio={holding.share} />
       </div>
     </>
+  );
+}
+
+function SoldByShorts({ of: { in_shorts: coins } }: { of: Holding }) {
+  if (isZero(coins)) return null;
+  return (
+    <span className="block text-small text-muted">
+      {formatQuantity(coins)} more is sold by open shorts
+    </span>
   );
 }
 

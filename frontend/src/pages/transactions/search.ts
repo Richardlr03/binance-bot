@@ -5,11 +5,13 @@ import type {
   WantedOrders,
   WantedTransactions,
 } from "../../api/transactions";
+import { oneOf, pageIn } from "../../lib/address";
 import { beginningOf, readDay } from "../../lib/dates";
 
 /** What each kind of transaction is called. */
 export const TYPES: Record<TransactionType, string> = {
-  trade: "Trade",
+  buy: "Buy",
+  sell: "Sell",
   convert: "Convert",
   dust: "Small balances to BNB",
   deposit: "Deposit",
@@ -20,7 +22,7 @@ export const TYPES: Record<TransactionType, string> = {
   "card sale": "Sale to a card",
   p2p: "P2P trade",
   pay: "Binance Pay",
-  reward: "Reward",
+  reward: "Interest or airdrop",
   earn: "Simple Earn",
   transfer: "Transfer",
   "starting funds": "Starting funds",
@@ -61,13 +63,8 @@ export function readList(search: Record<string, unknown>): Required<ListSearch> 
     from: readDay(search.from),
     to: readDay(search.to),
     search: text(search.search),
-    page:
-      Number.isInteger(search.page) && Number(search.page) > 1 ? Number(search.page) : undefined,
+    page: pageIn(search.page),
   };
-}
-
-function oneOf<Name extends string>(names: Record<Name, string>, value: unknown): Name | undefined {
-  return typeof value === "string" && Object.hasOwn(names, value) ? (value as Name) : undefined;
 }
 
 /** The router reads 123 as a number, but here it is the number of an order. */

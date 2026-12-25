@@ -1,10 +1,12 @@
 import type { Order } from "../../api/transactions";
 import { formatMoment } from "../../lib/dates";
-import { formatMoney, formatPrice, formatQuantity, isZero } from "../../lib/money";
+import { formatQuantity, formatUsdt, isZero } from "../../lib/money";
 import { Change } from "../../ui/Amount";
 import { Unknown } from "../../ui/Sum";
 import { type Column, Line, Table } from "../../ui/Table";
-import { kind, price } from "../portfolio/OpenOrders";
+import { price, typeInWords } from "../portfolio/OpenOrders";
+import { priceOf } from "./amounts";
+import { SIDES } from "./search";
 
 const STATUS: Record<string, string> = {
   NEW: "Open",
@@ -19,7 +21,11 @@ const STATUS: Record<string, string> = {
 
 /** Binance can add a status that is not known here yet. */
 export function statusOf(status: string): string {
-  return STATUS[status] ?? status.toLowerCase().replaceAll("_", " ");
+  return STATUS[status] ?? inWords(status);
+}
+
+function inWords(name: string): string {
+  return name.toLowerCase().replaceAll("_", " ");
 }
 
 const COLUMNS: Column<Order>[] = [
@@ -30,24 +36,30 @@ const COLUMNS: Column<Order>[] = [
     ),
   },
   {
-    name: "Order",
+    name: "Type",
     isText: true,
     show: (order) => (
       <>
-        <span className="font-medium">{order.symbol}</span> {kind(order)}
-        <span className="block text-small text-muted">Number {order.order_id}</span>
+        <span className="font-medium">{sideOf(order)}</span>
+        <span className="block text-small text-muted">{typeInWords(order.type)}</span>
       </>
     ),
   },
+  { name: "Coin", isText: true, show: coinOf },
   { name: "Status", isText: true, show: ({ status }) => statusOf(status) },
-  { name: "Price", show: price },
-  {
-    name: "Average price",
-    show: ({ average_price: average }) => orNone(average, formatPrice),
-  },
+  { name: "Price", show: paid },
   { name: "Filled", show: filled },
-  { name: "Worth", show: ({ value }) => orNone(value, formatMoney) },
-  { name: "Fees", show: ({ fees }) => orNone(fees, formatMoney) },
+  {
+    name: "Fee",
+    show: ({ fees }) =>
+      fees === null || isZero(fees) ? (
+        <Unknown meaning="None" />
+      ) : (
+        <>
+          {formatUsdt(fees)} <span className="text-muted">USDT</span>
+        </>
+      ),
+  },
   {
     name: "Profit",
     show: ({ profit }) =>
@@ -67,18 +79,18 @@ export function OrderList({ orders }: { orders: Order[] }) {
           <Line
             left={
               <>
-                <span className="font-medium">{order.symbol}</span> {kind(order)}
+                <span className="font-medium">{sideOf(order)}</span> {coinOf(order)}
               </>
             }
             right={statusOf(order.status)}
           />
           <Line
             isSmall
-            left={`${filled(order)} at ${order.average_price ? formatPrice(order.average_price) : price(order)}`}
+            left={`${filled(order)} at ${paid(order)}`}
             right={order.profit === null ? "" : <Change value={order.profit} />}
           />
           <p className="text-small text-muted">
-            {formatMoment(order.placed_at)}, number {order.order_id}
+            {formatMoment(order.placed_at)}, {typeInWords(order.type)}
           </p>
         </>
       )}
@@ -86,12 +98,21 @@ export function OrderList({ orders }: { orders: Order[] }) {
   );
 }
 
+function sideOf({ side }: Order): string {
+  return side === "BUY" || side === "SELL" ? SIDES[side] : inWords(side);
+}
+
+function coinOf({ coin, symbol }: Order): string {
+  return coin ?? symbol;
+}
+
+/** The average that it got, or the price that it waits for. */
+export function paid(order: Pick<Order, "average_price" | "price_in" | "price" | "stop_price">) {
+  return priceOf({ price: order.average_price, price_in: order.price_in }) ?? price(order);
+}
+
 /** "0.5", or "0.2 of 0.5" when it was not filled completely. */
 function filled({ executed_quantity: done, quantity }: Order): string {
   const all = formatQuantity(quantity);
   return formatQuantity(done) === all ? all : `${formatQuantity(done)} of ${all}`;
-}
-
-function orNone(value: string | null, format: (value: string) => string) {
-  return value === null || isZero(value) ? <Unknown meaning="None" /> : format(value);
 }

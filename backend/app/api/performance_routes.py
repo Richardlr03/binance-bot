@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.amounts import Exact, Rounded
 from app.api.deps import CurrentDatabase, CurrentSettings, require_account, require_sign_in
 from app.core.db import one_moment
-from app.engine.results import by_strategy
+from app.engine.results import Results, by_strategy
 from app.portfolio import performance, results
 from app.portfolio.coins import USDT
 from app.portfolio.models import (
@@ -25,6 +25,7 @@ from app.portfolio.models import (
 )
 from app.portfolio.performance import Change, Latest, Period, Unit
 from app.portfolio.results import Source, Statistics
+from app.strategies.interface import PositionSide
 
 public = APIRouter(prefix="/api")
 private = APIRouter(prefix="/api", dependencies=[Depends(require_sign_in)])
@@ -56,9 +57,14 @@ class Holding(BaseModel):
     quantity: Exact
     price: Exact | None
     value: Rounded
+    # Without what open shorts got for the coins that they sold.
     cost: Rounded
+    # Also of the open shorts.
     unrealised: Rounded
     share: Rounded
+    # How many coins they sold and will buy back, and how much they got.
+    in_shorts: Exact
+    shorts_entry: Rounded
 
 
 class Missing(BaseModel):
@@ -296,7 +302,10 @@ class CoinDay(BaseModel):
     quantity: Exact
     price: Exact | None
     value: Rounded
+    # Without what open shorts got for the coins that they sold.
     cost: Rounded
+    # How many coins they sold and will buy back.
+    in_shorts: Exact
 
 
 class StrategyDay(BaseModel):
@@ -307,23 +316,33 @@ class StrategyDay(BaseModel):
     fees: Rounded
     opened: int
     closed: int
-    value_held: Rounded
+    value_open: Rounded
 
 
-class StrategyRow(BaseModel):
-    strategy_id: int
-    name: str
-    deleted: bool
+class StrategyResults(BaseModel):
     result: Rounded
     realised: Rounded
-    # The change of what its open buys would bring.
+    # The change of what closing its open positions would bring.
     unrealised: Rounded
     fees: Rounded
+    # Positions.
     opened: int
     # The oldest first. Added up, they are the figures above.
     days: list[StrategyDay]
-    # Of the buys that were closed.
+    # Of the positions that were closed.
     trades: TradeStatistics
+
+
+class SideRow(StrategyResults):
+    side: PositionSide
+
+
+class StrategyRow(StrategyResults):
+    strategy_id: int
+    name: str
+    deleted: bool
+    # Its longs and its shorts, as far as it had any. Together they are the figures above.
+    sides: list[SideRow]
 
 
 FromDay = Annotated[date | None, Query(alias="from")]
@@ -444,13 +463,8 @@ def strategies(
                 strategy_id=row.strategy_id,
                 name=row.name,
                 deleted=row.deleted,
-                result=row.realised + row.unrealised,
-                realised=row.realised,
-                unrealised=row.unrealised,
-                fees=row.fees,
-                opened=row.opened,
-                days=[StrategyDay.model_validate(day, from_attributes=True) for day in row.days],
-                trades=_statistics(row.statistics),
+                sides=[SideRow(side=side, **_results(of)) for side, of in row.sides.items()],
+                **_results(row.total),
             )
             for row in by_strategy(db, account.id, period)
         ]
@@ -470,7 +484,12 @@ def coin_over_time(
         period, _, _ = _choose(performance.all_days(db, account.id, now), first, last)
         return [
             CoinDay(
-                day=day, quantity=held.quantity, price=held.price, value=held.value, cost=held.cost
+                day=day,
+                quantity=held.quantity,
+                price=held.price,
+                value=held.value,
+                cost=held.cost,
+                in_shorts=held.in_shorts,
             )
             for day, held in performance.coin_over_time(db, account.id, now, period, asset)
         ]
@@ -510,6 +529,18 @@ def _change(change: Change) -> dict[str, Decimal | int]:
         "fees_paid": change.trading_fees,
         "trades": change.trades,
         "growth": change.growth,
+    }
+
+
+def _results(found: Results) -> dict[str, Any]:
+    return {
+        "result": found.result,
+        "realised": found.realised,
+        "unrealised": found.unrealised,
+        "fees": found.fees,
+        "opened": found.opened,
+        "days": [StrategyDay.model_validate(day, from_attributes=True) for day in found.days],
+        "trades": _statistics(found.statistics),
     }
 
 

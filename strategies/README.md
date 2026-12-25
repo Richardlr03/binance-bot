@@ -1,6 +1,6 @@
 # Your strategies
 
-Every Python file in this folder is a strategy that you can choose on the Strategies page. The app comes with none of its own. `order_check.py` only checks that orders work: it buys once, sells again and stops.
+Every Python file in this folder is a strategy that you can choose on the Strategies page. The app comes with none of its own. `order_check.py` only checks that orders work: it opens a long, a short or both, closes them again and stops.
 
 The engine looks at this folder every few seconds, so a new file shows up without a restart. When you change a file that a strategy uses, that strategy pauses until you open it on the Strategies page and save it again. So changed code never trades without you knowing.
 
@@ -39,9 +39,10 @@ It runs once for each pair, at every full interval that you chose, in UTC.
 | `ctx.symbol`, `ctx.time` | The pair, and the full hour (or other interval) that this run belongs to |
 | `ctx.candles` | Closed candles only, the oldest first: `open_time`, `open`, `high`, `low`, `close`, `volume` |
 | `ctx.price` | `bid`, `ask`, `last`, and `age` in seconds |
-| `ctx.open_buys` | The open buys of this strategy for this pair: `id`, `price` (with the fee), `quantity`, `time`, `stop_loss`, `take_profit` |
-| `ctx.holding` | Coins that it may sell: `bought` by it, and `already_held` by you, without what you protect |
-| `ctx.cash_available` | What it may still spend, in USDT |
+| `ctx.open_positions` | The open longs and shorts of this strategy for this pair, the oldest first: `id`, `side` (`"long"` or `"short"`), `price`, `quantity`, `time`, `stop_loss`, `take_profit` |
+| `ctx.longs`, `ctx.shorts` | The same, but only the longs or only the shorts |
+| `ctx.cash_available` | USDT that is free for a new long |
+| `ctx.coins_available` | Coins that are free for a new short. With 0, it cannot open one |
 | `ctx.params` | Your settings |
 | `ctx.memory` | A dictionary of its own for each pair. What is in it after a run is there again at the next one |
 
@@ -51,15 +52,29 @@ Prices and amounts are `Decimal`. Python does not mix those with numbers like `0
 
 ```python
 Signal.hold("why")
-Signal.buy("why", stop_loss=..., take_profit=...)
-Signal.sell("why", buys=[...])
-Signal.sell("why", fraction=0.5)
+Signal.open_long("why", stop_loss=..., take_profit=...)
+Signal.open_short("why", stop_loss=..., take_profit=...)
+Signal.close("why", position)
 ```
 
 - **The reason is required.** You see it next to the order later. `indicators={"average": 101.5}` shows more values next to it.
 - **It never says how much.** The size of every order comes from your limits on the Risk management page and from the budget of the strategy.
-- **`stop_loss` and `take_profit` are prices.** Without them, your general ones count, if you set any.
-- **Every buy stays separate**, with its own stop-loss and take-profit. `buys` closes exactly those that you name, such as `ctx.open_buys[:1]`. `fraction` sells a share of everything that it may sell, its own buys first.
+- **Every long and every short is a position of its own**, with its own stop-loss, take-profit and result. A short never closes a long of the same coin, and a long never closes a short.
+- **`close` closes exactly the position that you name**, such as `ctx.longs[0]`. With `fraction=0.5` it closes half of what is left of it.
+- **`stop_loss` and `take_profit` are prices.** For a long, the stop-loss is below the price and the take-profit above it. For a short it is the other way round. Without them, your general ones count, if you set any.
+- **A short needs a stop-loss**, from the signal or your general one. Otherwise it is not opened.
+- **Several things at once are a list**, such as `[Signal.close("why", ctx.longs[0]), Signal.open_short("why", stop_loss=...)]`. They are carried out one after the other, in this order. The list cannot be empty: to do nothing, answer with `Signal.hold`.
+
+## Longs and shorts are real Spot orders
+
+| | To open it, the bot | To close it, the bot |
+|---|---|---|
+| A long | buys coins with your USDT | sells them |
+| A short | sells coins that you own | buys them back |
+
+Nothing is borrowed and nothing is simulated. So a long needs free USDT, and a short needs free coins: those in your Spot wallet that no long bought, that no order of yours is selling, and that you do not protect. Without them the signal is turned down, and the order history says why.
+
+What a short got for its coins is kept until it has bought them back, together with the most that it can lose until its stop-loss. [Decision 9](../docs/decisions/0009-long-and-short.md) has every rule.
 
 ## Good to know
 

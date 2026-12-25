@@ -14,12 +14,24 @@ from decimal import Decimal
 import pytest
 
 from app.portfolio.models import Role, TransactionType
-from app.portfolio.profit import Amount, Day, Gap, LedgerEvent, Results, end_of, grow, work_out
+from app.portfolio.profit import (
+    Amount,
+    Day,
+    Gap,
+    Holding,
+    LedgerEvent,
+    PositionTrade,
+    Results,
+    end_of,
+    grow,
+    work_out,
+)
 from app.portfolio.records import plain
 
 D = Decimal
 # So small that it can only come from rounding at the last of 80 digits.
 ROUNDING = D("1e-50")
+NONE = D(0)
 
 
 def on(day: int, time: str = "12:00") -> datetime:
@@ -33,6 +45,10 @@ def march(day: int) -> date:
 
 def numbers(*values: str | int) -> tuple[Decimal, ...]:
     return tuple(D(value) for value in values)
+
+
+def numbers_as_list(*values: str | int) -> list[Decimal]:
+    return list(numbers(*values))
 
 
 def entry(role: Role, amount: str | Decimal, asset: str) -> Amount:
@@ -68,47 +84,77 @@ class History:
         *amounts: Amount,
         symbol: str | None = None,
         order: int | None = None,
+        positions: tuple[PositionTrade, ...] = (),
     ) -> None:
         number = len(self.events) + 1
-        self.events.append(LedgerEvent(kind, when, amounts, number, symbol, order))
+        self.events.append(LedgerEvent(kind, when, amounts, number, symbol, order, positions))
 
     def deposit(self, when: datetime, amount: str, asset: str) -> None:
         self.add("deposit", when, entry("received", amount, asset))
 
     def buy(
-        self, when: datetime, quantity: str, pair: str, value: str, fee: str = "", order: int = 0
+        self,
+        when: datetime,
+        quantity: str,
+        pair: str,
+        value: str,
+        fee: str = "",
+        order: int = 0,
+        positions: tuple[PositionTrade, ...] = (),
     ) -> None:
         base, quote = pair.split("/")
         sides = entry("received", quantity, base), entry("given", value, quote)
-        self._trade(when, pair, sides, fee, order)
+        self._trade(when, pair, sides, fee, order, positions)
 
     def sell(
-        self, when: datetime, quantity: str, pair: str, value: str, fee: str = "", order: int = 0
+        self,
+        when: datetime,
+        quantity: str,
+        pair: str,
+        value: str,
+        fee: str = "",
+        order: int = 0,
+        positions: tuple[PositionTrade, ...] = (),
     ) -> None:
         base, quote = pair.split("/")
         sides = entry("given", quantity, base), entry("received", value, quote)
-        self._trade(when, pair, sides, fee, order)
+        self._trade(when, pair, sides, fee, order, positions)
 
     def _trade(
-        self, when: datetime, pair: str, sides: tuple[Amount, Amount], fee: str, order: int
+        self,
+        when: datetime,
+        pair: str,
+        sides: tuple[Amount, Amount],
+        fee: str,
+        order: int,
+        positions: tuple[PositionTrade, ...],
     ) -> None:
         fees = [entry("fee", *fee.split())] if fee else []
         number = order or len(self.events) + 1000
-        self.add("trade", when, *sides, *fees, symbol=pair.replace("/", ""), order=number)
+        symbol = pair.replace("/", "")
+        self.add("trade", when, *sides, *fees, symbol=symbol, order=number, positions=positions)
+
+    def end(self, when: datetime, position: int, symbol: str = "SOLUSDT") -> None:
+        """Of a position of the bot."""
+        ended = closes(position, 0)
+        event = LedgerEvent("position closed", when, (), symbol=symbol, positions=ended)
+        self.events.append(event)
 
     def differs(self, when: datetime, amount: str, asset: str) -> None:
         amounts = (Amount(asset, D(amount), "received"),)
         self.events.append(LedgerEvent("difference", when, amounts))
 
-    def work_out(self, until: datetime) -> Results:
-        """Prices change at midnight, so each day has one price."""
+    def work_out(self, until: datetime, without: str = "") -> Results:
+        """Prices change at midnight, so each day has one price. `without` is a coin that has no
+        price at the end."""
         prices = Prices(
             {
                 asset: {on(day, "00:00"): price for day, price in steps.items()}
                 for asset, steps in self.prices.items()
             }
         )
-        results = work_out(self.events, prices, prices.now(until), until)
+        price_now = {coin: price for coin, price in prices.now(until).items() if coin != without}
+        results = work_out(self.events, prices, price_now, until)
         for day in results.days:
             check_that_it_balances(day)
         check_the_lots(results)
@@ -129,16 +175,28 @@ def check_that_it_balances(day: Day) -> None:
 
 
 def check_the_lots(results: Results) -> None:
-    """The coins that are left in the lots are the ones that you hold, at the same cost."""
+    """The coins that are left in the lots are the ones that you hold, at the same cost.
+
+    Those that an open short sold are still there, because it will buy them back.
+    """
     left: dict[str, list[Decimal]] = defaultdict(lambda: [D(0), D(0)])
     for lot in results.lots:
         left[lot.asset][0] += lot.remaining
         left[lot.asset][1] += lot.remaining_cost
-    held = results.days[-1].positions if results.days else {}
+    held = results.days[-1].holdings if results.days else {}
     for asset in (left.keys() | held.keys()) - {"USDT"}:
         quantity, cost = left[asset]
-        assert quantity == (held[asset].quantity if asset in held else 0), asset
-        assert abs(cost - (held[asset].cost if asset in held else 0)) < ROUNDING, asset
+        coin = held.get(asset, Holding(D(0), None, D(0)))
+        assert quantity == coin.quantity + coin.in_shorts, asset
+        assert abs(cost - coin.cost - coin.shorts_entry) < ROUNDING, asset
+
+
+def opens(position: int, quantity: str | int) -> tuple[PositionTrade]:
+    return (PositionTrade(position, opened=True, quantity=D(quantity)),)
+
+
+def closes(position: int, quantity: str | int) -> tuple[PositionTrade]:
+    return (PositionTrade(position, opened=False, quantity=D(quantity)),)
 
 
 def gains(results: Results) -> list[tuple[str, str, str]]:
@@ -159,7 +217,7 @@ def test_buying_and_selling_with_fees_in_the_coins_themselves() -> None:
     # 5000 USDT and 0.0999 x 50000 = 4995 in BTC. The fee was worth 0.0001 x 50000 = 5.
     assert first.value == D("9995")
     assert (first.totals.realised, first.unrealised) == numbers(0, "-5")
-    assert first.positions["BTC"].cost == D("5000")
+    assert first.holdings["BTC"].cost == D("5000")
     assert (first.totals.trading_fees, first.totals.trades) == (D("5"), 1)
 
     # 5994 received, less the fee of 5.994, less the cost of 5000.
@@ -190,8 +248,8 @@ def test_fees_that_are_paid_in_bnb() -> None:
     last = results.days[-1]
     assert last.totals.realised == D("990.25")
     assert last.totals.trading_fees == D("9.8")
-    assert last.positions["BNB"].quantity == D("0.98375")
-    assert last.positions["BNB"].cost == D("590.25")
+    assert last.holdings["BNB"].quantity == D("0.98375")
+    assert last.holdings["BNB"].cost == D("590.25")
 
 
 def test_the_oldest_coins_are_sold_first() -> None:
@@ -247,7 +305,7 @@ def test_a_trade_between_two_coins() -> None:
     # The fee of 0.02 SOL was worth 0.02 x 6000 / 40 = 3.
     assert last.totals.trading_fees == 9
     # 0.9 BTC at 50000 are left, and 0.0499 BTC came in for 3000 - 6.
-    assert last.positions["BTC"].cost == 45000 + 2994
+    assert last.holdings["BTC"].cost == 45000 + 2994
 
 
 def test_selling_usdt_for_other_money() -> None:
@@ -258,8 +316,8 @@ def test_selling_usdt_for_other_money() -> None:
     results = history.work_out(on(1, "20:00"))
     (day,) = results.days
     # The TRY cost 100 USDT, and 3996 of them are worth 99.90.
-    assert day.positions["TRY"].cost == 100
-    assert day.positions["TRY"].value == D("99.9")
+    assert day.holdings["TRY"].cost == 100
+    assert day.holdings["TRY"].value == D("99.9")
     assert (day.totals.realised, day.unrealised) == numbers(0, "-0.1")
     assert day.totals.trading_fees == D("0.1")
     assert results.disposals == []
@@ -271,11 +329,213 @@ def test_a_side_that_binance_rounded_to_nothing() -> None:
     history.add("trade", on(1), entry("given", "1", "SHIB"), symbol="SHIBBTC", order=1)
     history.add("trade", on(1), entry("received", "2", "SHIB"), symbol="SHIBBTC", order=2)
     (day,) = history.work_out(on(1, "20:00")).days
-    assert day.positions["SHIB"].quantity == 101
+    assert day.holdings["SHIB"].quantity == 101
     # One was sold for nothing, and two came in for nothing.
     assert day.totals.realised == D("-0.00002")
     assert day.unrealised == D("0.00004")
     assert day.complete
+
+
+# --- Positions of the bot ---
+
+
+def test_a_long_does_not_sell_your_older_coins() -> None:
+    history = History({"SOL": {1: "100", 2: "200", 3: "300"}})
+    history.deposit(on(1), "1000", "USDT")
+    history.buy(on(1), "1", "SOL/USDT", "100")
+    history.buy(on(2), "2", "SOL/USDT", "400", fee="0.4 USDT", positions=opens(1, 2))
+    history.sell(on(3), "2", "SOL/USDT", "600", fee="0.6 USDT", positions=closes(1, 2))
+    history.end(on(3), 1)
+    results = history.work_out(on(3, "20:00"))
+    # 600 - 0.6 - 400.4, and not 600 - 0.6 for one of 100 and one of 200.2.
+    assert gains(results) == [("sale", "SOL", "199")]
+    [sold] = results.disposals
+    assert (sold.quantity, sold.held) == (D(2), timedelta(days=1))
+    last = results.days[-1]
+    # Yours is still there, for what it had cost.
+    assert (last.holdings["SOL"].quantity, last.holdings["SOL"].cost) == numbers(1, 100)
+    assert (last.totals.realised, last.unrealised) == numbers(199, 200)
+
+
+def test_a_long_that_was_filled_in_many_trades_has_one_average_cost() -> None:
+    history = History({"SOL": {1: "100"}})
+    history.deposit(on(1), "1000", "USDT")
+    history.buy(on(1), "1", "SOL/USDT", "100", order=7, positions=opens(1, 1))
+    history.buy(on(1), "3", "SOL/USDT", "340", order=7, positions=opens(1, 3))
+    history.sell(on(2), "1", "SOL/USDT", "130", order=8, positions=closes(1, 1))
+    results = history.work_out(on(2, "20:00"))
+    # Four coins for 440, so one of them cost 110.
+    assert gains(results) == [("sale", "SOL", "20")]
+    [lot] = results.lots
+    assert (lot.quantity, lot.cost, lot.remaining, lot.remaining_cost) == numbers(4, 440, 3, 330)
+
+
+def test_a_short_counts_when_it_is_bought_back() -> None:
+    history = History({"BTC": {1: "40000", 2: "50000", 3: "48000"}})
+    history.deposit(on(1), "1", "BTC")
+    history.sell(on(2), "0.1", "BTC/USDT", "5000", fee="5 USDT", positions=opens(1, "0.1"))
+    history.buy(
+        on(3), "0.1002", "BTC/USDT", "4809.6", fee="0.0001002 BTC", positions=closes(1, "0.1")
+    )
+    history.end(on(3), 1, "BTCUSDT")
+    results = history.work_out(on(3, "20:00"))
+    _, second, third = results.days
+
+    # Nothing is realised yet. What it got is taken off the cost of your coins.
+    assert second.totals.realised == 0
+    btc = second.holdings["BTC"]
+    assert (btc.quantity, btc.cost) == numbers("0.9", 35005)
+    assert (btc.in_shorts, btc.shorts_entry) == numbers("0.1", 4995)
+    # Your coin won 10,000 since the first day, and opening the short cost its fee.
+    assert second.unrealised == 9995
+    assert second.totals.trading_fees == 5
+
+    # 0.1000998 BTC came in for 4809.60, and 0.1 of them were needed.
+    [closed] = results.disposals
+    paid = D("4809.6") * D("0.1") / D("0.1000998")
+    assert (closed.kind, closed.asset, closed.lot) == ("short", "BTC", None)
+    assert (closed.quantity, closed.proceeds, closed.cost) == (D("0.1"), D(4995), paid)
+    assert closed.held == timedelta(days=1)
+    assert third.totals.realised == closed.gain == 4995 - paid
+    btc = third.holdings["BTC"]
+    assert (btc.quantity, btc.in_shorts, btc.shorts_entry) == numbers("1.0000998", 0, 0)
+    # Yours cost what they always did, and the few that were too many what was paid for them.
+    assert abs(btc.cost - (40000 + D("4809.6") - paid)) < ROUNDING
+    assert [lot.remaining for lot in results.lots] == numbers_as_list(1, "0.0000998")
+
+
+def test_a_long_and_a_short_at_the_same_time() -> None:
+    """The example from the discussion of how this should work."""
+    history = History({"BTC": {1: "50000", 2: "49000", 3: "47000", 4: "51000"}})
+    history.deposit(on(1), "10000", "USDT")
+    history.deposit(on(1), "0.2", "BTC")
+    history.buy(on(1), "0.1", "BTC/USDT", "5000", positions=opens(1, "0.1"))
+    history.sell(on(2), "0.1", "BTC/USDT", "4900", positions=opens(2, "0.1"))
+    history.buy(on(3), "0.1", "BTC/USDT", "4700", positions=closes(2, "0.1"))
+    history.end(on(3), 2, "BTCUSDT")
+    history.sell(on(4), "0.1", "BTC/USDT", "5100", positions=closes(1, "0.1"))
+    history.end(on(4), 1, "BTCUSDT")
+    results = history.work_out(on(4, "20:00"))
+    assert [day.totals.realised for day in results.days] == numbers_as_list(0, 0, 200, 300)
+    assert gains(results) == [("short", "BTC", "200"), ("sale", "BTC", "100")]
+    last = results.days[-1]
+    assert last.holdings["USDT"].quantity == 10300
+    assert (last.holdings["BTC"].quantity, last.holdings["BTC"].cost) == numbers("0.2", 10000)
+
+
+def test_all_of_your_coins_are_sold_short() -> None:
+    """You have none of them then, but what the short may win or lose still counts."""
+    history = History({"SOL": {1: "50", 2: "100", 3: "90"}})
+    history.deposit(on(1), "2", "SOL")
+    history.sell(on(2), "2", "SOL/USDT", "200", positions=opens(1, 2))
+    results = history.work_out(on(3))
+    last = results.days[-1]
+    sol = last.holdings["SOL"]
+    assert (sol.quantity, sol.value, sol.cost) == numbers(0, 0, -100)
+    assert (sol.in_shorts, sol.shorts_entry) == numbers(2, 200)
+    assert (last.totals.realised, last.unrealised) == numbers(0, 100)
+
+    # Nothing is missing, although nobody has the price of a coin that you do not have.
+    assert history.work_out(on(3), without="SOL").gaps == []
+
+    # Without any left, there is no line for it any more. Buying it back brings it again.
+    history.buy(on(3), "2", "SOL/USDT", "180", positions=closes(1, 2))
+    history.end(on(3), 1)
+    last = history.work_out(on(3, "20:00")).days[-1]
+    assert (last.holdings["SOL"].quantity, last.holdings["SOL"].cost) == numbers(2, 100)
+    assert last.totals.realised == 20
+    history.sell(on(3, "15:00"), "2", "SOL/USDT", "180")
+    last = history.work_out(on(3, "20:00")).days[-1]
+    assert last.holdings.keys() == {"USDT"}
+    assert last.totals.realised == 100
+
+
+def test_what_you_trade_by_hand_leaves_the_coins_of_the_bot_alone() -> None:
+    history = History({"SOL": {1: "100"}})
+    history.deposit(on(1), "1000", "USDT")
+    history.buy(on(1), "2", "SOL/USDT", "160", positions=opens(1, 2))
+    history.buy(on(1), "2", "SOL/USDT", "180", positions=opens(2, 2))
+    history.buy(on(2), "1", "SOL/USDT", "100")
+    history.buy(on(2), "1", "SOL/USDT", "120")
+    # Two of yours, although those of the bot are older.
+    history.sell(on(3), "2", "SOL/USDT", "240")
+    results = history.work_out(on(3, "20:00"))
+    assert gains(results) == [("sale", "SOL", "20"), ("sale", "SOL", "0")]
+    # Then you have no others, and it is known which ones you sold.
+    sold = PositionTrade(2, opened=False, quantity=D(2)), PositionTrade(1, False, D(1))
+    history.sell(on(4), "3", "SOL/USDT", "300", positions=sold)
+    history.end(on(4), 2)
+    results = history.work_out(on(4, "20:00"))
+    assert gains(results)[2:] == [("sale", "SOL", "20"), ("sale", "SOL", "20")]
+    assert [lot.remaining for lot in results.lots] == numbers_as_list(1, 0, 0, 0)
+    # A withdrawal takes them too, when nothing else is left.
+    history.add("withdrawal", on(5), entry("given", "1", "SOL"))
+    results = history.work_out(on(5, "20:00"))
+    assert gains(results)[4:] == [("withdrawal", "SOL", "20")]
+    assert results.gaps == []
+
+
+def test_a_rest_that_is_too_small_to_trade() -> None:
+    history = History({"SOL": {1: "100", 3: "150"}})
+    history.deposit(on(1), "10000", "USDT")
+    history.buy(on(1), "1.001", "SOL/USDT", "100.1", positions=opens(1, "1.001"))
+    history.buy(on(2), "2", "SOL/USDT", "240")
+    history.sell(on(3), "1", "SOL/USDT", "150", positions=closes(1, 1))
+    history.end(on(3), 1)
+    # From now on it is one of your coins, and the oldest one.
+    history.sell(on(4), "0.501", "SOL/USDT", "75.15")
+    results = history.work_out(on(4, "20:00"))
+    assert [(item.quantity, item.gain) for item in results.disposals] == [
+        numbers(1, 50),
+        numbers("0.001", "0.05"),
+        numbers("0.5", 15),
+    ]
+
+    # A short that is not bought back completely sold a few of your coins for good.
+    history.sell(on(5), "1", "SOL/USDT", "150", positions=opens(2, 1))
+    history.buy(on(6), "0.9", "SOL/USDT", "108", positions=closes(2, "0.9"))
+    history.end(on(6), 2)
+    results = history.work_out(on(6, "20:00"))
+    bought_back, gone = results.disposals[3:]
+    assert (bought_back.kind, bought_back.gain) == ("short", D(135 - 108))
+    # A tenth of what it got, for a coin that had cost 120.
+    assert (gone.kind, gone.quantity, gone.gain) == ("sale", D("0.1"), D(15 - 12))
+    assert (gone.transaction_id, gone.symbol) == (None, "SOLUSDT")
+    assert results.days[-1].holdings["SOL"].in_shorts == 0
+
+
+def test_a_short_with_coins_that_no_record_explains() -> None:
+    history = History({"SOL": {1: "100"}})
+    history.deposit(on(1), "1", "SOL")
+    history.sell(on(2), "3", "SOL/USDT", "300", positions=opens(1, 3))
+    history.buy(on(3), "3", "SOL/USDT", "270", positions=closes(1, 3))
+    history.end(on(3), 1)
+    results = history.work_out(on(3, "20:00"))
+    assert results.gaps == [Gap("missing coins", "SOL", march(2), quantity=D(2))]
+    last = results.days[-1]
+    # They count as put in when the short sold them, so only the short itself made something.
+    assert (last.totals.put_in, last.totals.realised, last.unrealised) == numbers(300, 30, 0)
+    # The record of a deposit that comes a day later explains them.
+    history = History({"SOL": {1: "100"}})
+    history.sell(on(2), "3", "SOL/USDT", "300", positions=opens(1, 3))
+    history.deposit(on(3), "3", "SOL")
+    results = history.work_out(on(3, "20:00"))
+    assert results.gaps == []
+    assert results.days[-1].totals.put_in == 300
+
+
+def test_a_position_that_began_before_this_history() -> None:
+    """You started again in the meantime. So these are trades like any others."""
+    history = History({"SOL": {1: "100"}})
+    history.deposit(on(1), "1000", "USDT")
+    history.deposit(on(1), "5", "SOL")
+    history.sell(on(1), "1", "SOL/USDT", "110", positions=closes(1, 1))
+    history.buy(on(1), "1", "SOL/USDT", "90", positions=closes(2, 1))
+    history.end(on(1), 1)
+    history.end(on(1), 2)
+    results = history.work_out(on(1, "20:00"))
+    assert gains(results) == [("sale", "SOL", "10")]
+    assert results.days[-1].holdings["SOL"].quantity == 5
 
 
 # --- Other ways to swap ---
@@ -289,7 +549,7 @@ def test_a_convert_is_a_sale_and_a_purchase() -> None:
     # The price of BTC decides, because it is the more certain one: 0.1 x 60000 = 6000.
     assert gains(results) == [("sale", "BTC", "1000")]
     last = results.days[-1]
-    assert last.positions["ETH"].cost == 6000
+    assert last.holdings["ETH"].cost == 6000
     assert last.unrealised == D("0.4") * 10000 + D("1.9") * 3100 - 6000
     assert last.totals.trades == 1
     assert last.totals.trading_fees == 0
@@ -313,8 +573,8 @@ def test_small_balances_that_became_bnb() -> None:
     # 0.003 x 600 = 1.80 less a fee of 0.036, for ADA of 2.00. And 1.20 less 0.024, for DOT of 1.
     assert gains(results) == [("sale", "ADA", "-0.236"), ("sale", "DOT", "0.176")]
     (day,) = results.days
-    assert day.positions["BNB"].quantity == D("0.0049")
-    assert day.positions["BNB"].cost == D("2.94")
+    assert day.holdings["BNB"].quantity == D("0.0049")
+    assert day.holdings["BNB"].cost == D("2.94")
     assert day.totals.trading_fees == D("0.06")
     assert day.totals.trades == 0
 
@@ -332,8 +592,8 @@ def test_a_card_payment_never_touches_the_balance() -> None:
     )
     results = history.work_out(on(1, "20:00"))
     (day,) = results.days
-    assert day.positions.keys() == {"BTC"}
-    assert day.positions["BTC"].cost == 110
+    assert day.holdings.keys() == {"BTC"}
+    assert day.holdings["BTC"].cost == 110
     assert (day.totals.put_in, day.totals.trading_fees) == numbers(110, "2.2")
     assert day.unrealised == -10
     assert results.disposals == []
@@ -364,7 +624,7 @@ def test_a_card_purchase_with_money_from_the_balance() -> None:
         ("fee", "EUR", "0.2"),
         ("sale", "BTC", "-1.2"),
     ]
-    assert results.days[-1].positions["EUR"].quantity == 149
+    assert results.days[-1].holdings["EUR"].quantity == 149
     assert results.days[-1].totals.trading_fees == D("3.6")
 
 
@@ -390,14 +650,14 @@ def test_p2p_with_money_that_binance_does_not_know() -> None:
     )
     results = history.work_out(on(2, "20:00"))
     first, second = results.days
-    assert first.positions["USDT"].quantity == D("99.9")
+    assert first.holdings["USDT"].quantity == D("99.9")
     # 100 were paid, and the fee of 0.10 is lost.
     assert first.totals.put_in == 100 + D("49.95")
-    assert first.positions["USDT"].cost == D("99.9")
+    assert first.holdings["USDT"].cost == D("99.9")
     assert first.totals.realised == D("-0.1")
     assert first.totals.trading_fees == D("0.1")
     assert second.totals.taken_out == D("19.98")
-    assert second.positions["USDC"].quantity == 29
+    assert second.holdings["USDC"].quantity == 29
     assert second.complete
 
 
@@ -513,7 +773,7 @@ def test_selling_more_than_the_records_say_you_had() -> None:
     assert [day.complete for day in results.days] == [True, False, False]
     last = results.days[-1]
     assert last.totals.put_in == 12000 + 24000
-    assert last.positions["BTC"].quantity == D("0.5")
+    assert last.holdings["BTC"].quantity == D("0.5")
     assert last.unrealised == 5000
 
 
@@ -525,7 +785,7 @@ def test_a_deposit_that_is_recorded_after_it_was_used() -> None:
     (day,) = results.days
     assert results.gaps == []
     assert day.complete
-    assert day.positions["BTC"].quantity == D("0.5")
+    assert day.holdings["BTC"].quantity == D("0.5")
     assert (day.totals.put_in, day.totals.realised) == numbers(60000, 0)
 
 
@@ -538,7 +798,7 @@ def test_interest_that_is_recorded_after_it_was_used() -> None:
     results = history.work_out(on(2))
     assert results.gaps == []
     last = results.days[-1]
-    assert last.positions["SOL"].quantity == D("0.001")
+    assert last.holdings["SOL"].quantity == D("0.001")
     # 0.011 at 110. Of these, 0.01 had counted as put in for 1.00 when they were used.
     assert last.totals.rewards == D("1.21")
     assert last.totals.put_in == 1000 + 1 - D("1.1")
@@ -550,7 +810,7 @@ def test_a_late_record_can_only_explain_the_last_days() -> None:
     history.deposit(on(4), "1", "BTC")
     results = history.work_out(on(4))
     assert results.gaps == [Gap("missing coins", "BTC", march(1), quantity=D(1))]
-    assert results.days[-1].positions["BTC"].quantity == 1
+    assert results.days[-1].holdings["BTC"].quantity == 1
 
 
 def test_a_balance_that_the_records_do_not_explain() -> None:
@@ -561,8 +821,8 @@ def test_a_balance_that_the_records_do_not_explain() -> None:
     history.differs(on(2, "08:00"), "-2", "SOL")
     results = history.work_out(on(2))
     last = results.days[-1]
-    assert last.positions["BTC"].quantity == D("1.5")
-    assert last.positions["SOL"].quantity == 3
+    assert last.holdings["BTC"].quantity == D("1.5")
+    assert last.holdings["SOL"].quantity == 3
     # Neither of them is a trading profit. The two SOL had gained 40 when they were gone.
     assert last.totals.put_in == 40500 + 25000
     assert last.totals.taken_out == 240
@@ -576,12 +836,12 @@ def test_a_difference_and_missing_coins_are_not_counted_twice() -> None:
     history.sell(on(1), "1", "BTC/USDT", "40000")
     history.buy(on(3), "1.5", "BTC/USDT", "60000")
     history.differs(on(4), "1", "BTC")
-    assert history.work_out(on(5)).days[-1].positions["BTC"].quantity == D("1.5")
+    assert history.work_out(on(5)).days[-1].holdings["BTC"].quantity == D("1.5")
     # On Binance there is 0.5, just as the records say. So another 1 BTC is gone.
     history.events.pop()
     history.differs(on(4), "0", "BTC")
     last = history.work_out(on(5)).days[-1]
-    assert last.positions["BTC"].quantity == D("0.5")
+    assert last.holdings["BTC"].quantity == D("0.5")
     assert last.totals.taken_out == 40000
 
 
@@ -597,7 +857,7 @@ def test_a_coin_that_never_had_a_price() -> None:
         Gap("no price", "JUNK", march(2), march(4)),
     ]
     assert [day.complete for day in results.days] == [True] + 5 * [False]
-    assert results.days[1].positions["JUNK"].price is None
+    assert results.days[1].holdings["JUNK"].price is None
     assert results.days[1].value == 40000
     # It came in for nothing, as far as anybody knows.
     assert results.days[-1].totals.realised == 10
@@ -621,13 +881,13 @@ def test_a_swap_of_two_coins_without_a_price() -> None:
     history.add("convert", on(2), entry("given", "4", "OLD"), entry("received", "1", "NEW"))
     results = history.work_out(on(2))
     last = results.days[-1]
-    assert (last.positions["OLD"].cost, last.positions["NEW"].cost) == numbers(18, 12)
+    assert (last.holdings["OLD"].cost, last.holdings["NEW"].cost) == numbers(18, 12)
     assert last.totals.realised == 0
     assert Gap("no value", "NEW", march(2)) in results.gaps
     # Twenty of them were used, but only six are known. The others count at the same cost.
     history.add("convert", on(2), entry("given", "20", "OLD"), entry("received", "5", "NEW"))
     last = history.work_out(on(2, "20:00")).days[-1]
-    assert last.positions["NEW"].cost == 12 + 60
+    assert last.holdings["NEW"].cost == 12 + 60
     assert (last.totals.put_in, last.totals.realised) == numbers(100 + 42, 0)
 
 
@@ -773,15 +1033,178 @@ def test_random_histories(seed: int) -> None:
     last = results.days[-1]
     near = D("1e-20")
     assert results.gaps == []
-    assert {coin: int(held.quantity) for coin, held in last.positions.items()} == {
+    assert {coin: int(held.quantity) for coin, held in last.holdings.items()} == {
         coin: amount for coin, amount in owned.items() if amount
     }
     assert abs(last.totals.put_in - put_in) < near
     assert abs(last.totals.taken_out - taken_out) < near
     assert abs(last.totals.realised - simple.realised) < near
     assert abs(last.totals.withdrawn_gains - simple.withdrawn) < near
-    for coin, held in last.positions.items():
+    for coin, held in last.holdings.items():
         assert abs(held.cost - sum(simple.costs[coin], D(0))) < near
+
+
+@dataclass
+class SinglePosition:
+    """Of the bot. Every coin of a long cost the same, and every coin of a short got the same."""
+
+    number: int
+    is_long: bool
+    opened_at: int
+    quantity: int = 0
+    entry: Decimal = NONE
+
+    def close(self, quantity: int, value: Decimal) -> Decimal:
+        """`value` is what selling them got or what buying them back cost, with the fee."""
+        entry = self.entry * quantity / self.quantity
+        self.quantity -= quantity
+        self.entry -= entry
+        return value - entry if self.is_long else entry - value
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_random_histories_of_the_bot(seed: int) -> None:
+    """Next to your own trades with the same coin. Every order has the result of its position."""
+    chance = random.Random(seed)  # noqa: S311 (nothing secret)
+    history = History({"SOL": {day: str(chance.randint(80, 125)) for day in range(1, 60)}})
+    history.deposit(on(1, "00:00"), "1000000", "USDT")
+    # When each of your own coins came, and what it cost.
+    own: list[tuple[int, Decimal]] = []
+    open_now: dict[int, SinglePosition] = {}
+    realised, expected = D(0), dict[int, Decimal]()
+
+    def take(quantity: int) -> Decimal:
+        own.sort(key=lambda coin: coin[0])
+        costs = [cost for _, cost in own[:quantity]]
+        del own[:quantity]
+        return sum(costs, D(0))
+
+    for step in range(1, chance.randint(20, 150)):
+        when = on(1 + step // 4, f"{6 * (step % 4)}:30")
+        price = D(history.prices["SOL"][1 + step // 4])
+        shorts = [each for each in open_now.values() if not each.is_long]
+        # An open short sold some of your coins. They cannot be sold twice.
+        free = len(own) - sum(each.quantity for each in shorts)
+        fee = D(chance.randint(0, 3))
+        fee_text = f"{fee} USDT" if fee else ""
+
+        def value_of(quantity: int, price: Decimal = price) -> Decimal:
+            return quantity * price + chance.randint(-5, 5)
+
+        what = chance.choice(["buy", "sell", "long", "short", "close", "close", "sell a long"])
+        if what == "buy":
+            quantity = chance.randint(1, 10)
+            value = value_of(quantity)
+            history.buy(when, f"{quantity}", "SOL/USDT", f"{value}", fee_text, order=step)
+            own += [(step, (value + fee) / quantity)] * quantity
+        elif what == "sell" and free:
+            quantity = chance.randint(1, free)
+            value = value_of(quantity)
+            history.sell(when, f"{quantity}", "SOL/USDT", f"{value}", fee_text, order=step)
+            expected[step] = value - fee - take(quantity)
+        elif what == "long" or (what == "short" and free):
+            position = open_now[step] = SinglePosition(step, what == "long", step)
+            for _ in range(chance.randint(1, 3)):
+                if what == "short" and not free:
+                    break
+                quantity = chance.randint(1, 6 if what == "long" else free)
+                free -= quantity
+                value = value_of(quantity)
+                trade = history.buy if what == "long" else history.sell
+                trade(
+                    when,
+                    f"{quantity}",
+                    "SOL/USDT",
+                    f"{value}",
+                    fee_text,
+                    order=step,
+                    positions=opens(step, quantity),
+                )
+                position.quantity += quantity
+                position.entry += value + (fee if what == "long" else -fee)
+        elif what == "close" and open_now:
+            position = chance.choice([*open_now.values()])
+            quantity = chance.randint(1, position.quantity)
+            if position.is_long:
+                value = value_of(quantity)
+                history.sell(
+                    when,
+                    f"{quantity}",
+                    "SOL/USDT",
+                    f"{value}",
+                    fee_text,
+                    order=step,
+                    positions=closes(position.number, quantity),
+                )
+                expected[step] = position.close(quantity, value - fee)
+            else:
+                # Sometimes more than it needs. Those are yours.
+                more = chance.choice([0, 0, 1, 2]) if quantity == position.quantity else 0
+                value = value_of(quantity + more)
+                history.buy(
+                    when,
+                    f"{quantity + more}",
+                    "SOL/USDT",
+                    f"{value}",
+                    fee_text,
+                    order=step,
+                    positions=closes(position.number, quantity),
+                )
+                each = (value + fee) / (quantity + more)
+                expected[step] = position.close(quantity, each * quantity)
+                own += [(step, each)] * more
+            if not position.quantity or chance.random() < 0.2:
+                # A rest that is too small to trade is left.
+                del open_now[position.number]
+                history.end(when, position.number)
+                if position.quantity and position.is_long:
+                    left = position.entry / position.quantity
+                    own += [(position.opened_at, left)] * position.quantity
+                elif position.quantity:
+                    realised += position.entry - take(position.quantity)
+        elif what == "sell a long" and (longs := [p for p in open_now.values() if p.is_long]):
+            # By hand, with all of your own coins.
+            position = chance.choice(longs)
+            quantity = chance.randint(1, position.quantity)
+            value = value_of(free + quantity)
+            sold = closes(position.number, quantity)
+            history.sell(
+                when,
+                f"{free + quantity}",
+                "SOL/USDT",
+                f"{value}",
+                fee_text,
+                order=step,
+                positions=sold,
+            )
+            each = (value - fee) / (free + quantity)
+            expected[step] = position.close(quantity, each * quantity) + each * free - take(free)
+            if not position.quantity:
+                del open_now[position.number]
+                history.end(when, position.number)
+
+    results = history.work_out(history.events[-1].occurred_at + timedelta(minutes=1))
+    near = D("1e-20")
+    assert results.gaps == []
+    found = defaultdict[int | None, Decimal](Decimal)
+    for item in results.disposals:
+        if item.asset == "SOL":
+            found[item.order_id] += item.gain
+    assert found.keys() - {None} == expected.keys()
+    for order, gain in expected.items():
+        assert abs(found[order] - gain) < near, order
+    last = results.days[-1]
+    assert abs(last.totals.realised - realised - sum(expected.values(), D(0))) < near
+
+    longs = [each for each in open_now.values() if each.is_long]
+    shorts = [each for each in open_now.values() if not each.is_long]
+    entry_of_shorts = sum((each.entry for each in shorts), D(0))
+    sol = last.holdings.get("SOL", Holding(D(0), None, D(0)))
+    assert sol.in_shorts == sum(each.quantity for each in shorts)
+    assert abs(sol.shorts_entry - entry_of_shorts) < near
+    assert sol.quantity == len(own) + sum(each.quantity for each in longs) - sol.in_shorts
+    cost = sum((cost for _, cost in own), D(0)) + sum((each.entry for each in longs), D(0))
+    assert abs(sol.cost - (cost - entry_of_shorts)) < near
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -825,7 +1248,7 @@ def test_random_histories_with_missing_and_late_records(seed: int) -> None:
         history.differs(end, str(owned[coin] - recorded[coin]), coin)
 
     results = history.work_out(end + timedelta(days=1))
-    held = results.days[-1].positions
+    held = results.days[-1].holdings
     assert {coin: int(position.quantity) for coin, position in held.items()} == {
         coin: amount for coin, amount in owned.items() if amount
     }

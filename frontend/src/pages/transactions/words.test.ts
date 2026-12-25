@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AmountOfCoin } from "../../api/transactions";
-import { sidesOf, valueIn, worthOf } from "./amounts";
-import { statusOf } from "./OrderList";
+import { priceOf, sidesOf, sizeOf } from "./amounts";
+import { paid, statusOf } from "./OrderList";
 import { isFiltered, readList, wantedOrders, wantedTransactions } from "./search";
 import { countOf, feesOf } from "./TransactionsPage";
 
@@ -25,10 +25,18 @@ describe("the sides of a transaction", () => {
     expect(sidesOf(sale)).toEqual({
       received: [{ asset: "USDT", amount: "1200", wallet: null }],
       given: [{ asset: "BNB", amount: "2", wallet: null }],
-      fees: [{ asset: "BNB", amount: "0.0015", wallet: null }],
+      // What it was worth, and not the coin that it was paid with.
+      fees: [{ asset: "USDT", amount: "0.9", wallet: null }],
     });
-    expect(worthOf(sale)).toBe("1200");
-    expect(valueIn(sale.amounts, "fee")).toBe("0.9");
+  });
+
+  it("have the fee in its coin until somebody knows what that was worth", () => {
+    const known = amount("fee", "-0.75", "USDT", "-0.75");
+    const { fees } = sidesOf({ amounts: [known, amount("fee", "-0.0015", "BNB")] });
+    expect(fees).toEqual([
+      { asset: "USDT", amount: "0.75", wallet: null },
+      { asset: "BNB", amount: "0.0015", wallet: null },
+    ]);
   });
 
   it("add up the same coin", () => {
@@ -42,8 +50,6 @@ describe("the sides of a transaction", () => {
     };
     expect(sidesOf(dust).received).toEqual([{ asset: "BNB", amount: "0.07", wallet: null }]);
     expect(sidesOf(dust).given.map(({ asset }) => asset)).toEqual(["SOL", "XRP"]);
-    // One part without a value makes the whole unknown.
-    expect(worthOf(dust)).toBeNull();
   });
 
   it("name the wallets when it stayed in your account", () => {
@@ -58,7 +64,6 @@ describe("the sides of a transaction", () => {
       given: [{ asset: "USDT", amount: "100", wallet: "Spot" }],
       fees: [],
     });
-    expect(worthOf(transfer)).toBeNull();
   });
 
   it("leave out money that never was in the account", () => {
@@ -71,18 +76,34 @@ describe("the sides of a transaction", () => {
       ],
     };
     expect(sidesOf(card).received).toEqual([{ asset: "BTC", amount: "0.0005", wallet: null }]);
-    expect(worthOf(card)).toBe("53.9");
   });
 
-  it("take the value of what went out when nothing came in", () => {
-    expect(worthOf({ amounts: [amount("given", "-300", "USDT", "-300")] })).toBe("300");
+  it("have cents for USDT, and every digit of a coin", () => {
+    const written = (asset: string, size: string) => sizeOf({ asset, amount: size, wallet: null });
+    expect(written("USDT", "2354.138505")).toBe("2,354.14");
+    expect(written("BTC", "0.04995")).toBe("0.04995");
+    expect(written("USDC", "5000")).toBe("5,000");
+    // Not "0.00", because it is something.
+    expect(written("USDT", "0.00123")).toBe("0.0012");
   });
+});
+
+it("names what a price is in only when that is not USDT", () => {
+  expect(priceOf({ price: "48300.01", price_in: "USDT" })).toBe("48,300.01");
+  expect(priceOf({ price: "0.0312", price_in: "BTC" })).toBe("0.0312 BTC");
+  expect(priceOf({ price: null, price_in: "USDT" })).toBeNull();
+});
+
+it("shows what an order got, or what it waits for", () => {
+  const waiting = { average_price: null, price_in: "USDT", price: "90000", stop_price: null };
+  expect(paid(waiting)).toBe("90,000.00");
+  expect(paid({ ...waiting, average_price: "90010.5" })).toBe("90,010.50");
 });
 
 describe("the address of the list", () => {
   it("keeps only what this page knows", () => {
     const search = readList({
-      type: "trade",
+      type: "buy",
       state: "lost",
       side: "HOLD",
       coin: "BTC",
@@ -93,7 +114,7 @@ describe("the address of the list", () => {
     });
     expect(search).toEqual({
       show: undefined,
-      type: "trade",
+      type: "buy",
       with_fee: undefined,
       state: undefined,
       side: undefined,
@@ -127,7 +148,7 @@ describe("the address of the list", () => {
     expect(isFiltered(readList({ with_fee: true }))).toBe(true);
     expect(isFiltered(readList({ show: "orders", side: "BUY" }))).toBe(true);
     // A type says nothing about orders.
-    expect(isFiltered(readList({ show: "orders", type: "trade" }))).toBe(false);
+    expect(isFiltered(readList({ show: "orders", type: "sell" }))).toBe(false);
   });
 });
 

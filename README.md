@@ -11,11 +11,12 @@ the choices made along the way.
 
 **Built so far (Phases 1 to 4):** the database, the paper/live stamp, sign-in, the connection to Demo
 Trading or your real account, the sync of your history, what your coins cost, earned and are worth,
-and the bot, which trades in Demo Trading with your strategies and within your limits. All ten pages
-are filled.
+and the bot, which opens and closes long and short positions in Demo Trading with your strategies and
+within your limits. All ten pages are filled.
 
-**Still open in Phase 4:** a full order cycle in Demo Trading itself, and a few days of the bot running
-unattended there. Until then its orders have only been tested against a stand-in for Binance.
+**Still open in Phase 4:** a full order cycle in Demo Trading itself, for a long and for a short, and a
+few days of the bot running unattended there. Until then its orders have only been tested against a
+stand-in for Binance.
 
 **Moved to Phase 5, together with your real account:** checking its history, importing a statement
 file from Binance, and correcting by hand what a deposited coin cost you. The layout of the statement
@@ -61,37 +62,44 @@ Portfolio page too. A reset leaves no record that the app can read, so it cannot
 
 ## Let the bot trade
 
-It trades in Demo Trading only, and only pairs priced in USDT.
+It trades in Demo Trading only, and only pairs priced in USDT. A **long** buys coins and sells them
+later. A **short** sells coins that you have and buys them back later. Each one is a position of its
+own, so a short never closes a long.
 
 1. **Key:** it has to be allowed to trade on Spot. If you do not know whether yours is, go on with the
    next step: Start tries it with an order that is never placed, and tells you. To replace your key,
    disconnect it in Settings first. Your history stays.
 2. **Limits:** fill in the Risk management page. Nothing is filled in for you, and the bot does not
    start without them.
-3. **Strategy:** put a Python file in [strategies](strategies/README.md). To see a whole order cycle
-   first, use `order_check.py`, which is there already: it buys once, sells again and stops.
-4. **Settings of the strategy:** on the Strategies page, choose the file, its pairs, how often it runs
+3. **Coins, if you want shorts:** a short can only sell what you have. If you only have USDT, buy some
+   of the coin on Binance first.
+4. **Strategy:** put a Python file in [strategies](strategies/README.md). To see a whole order cycle
+   first, use `order_check.py`, which is there already: it opens a long, a short or both, closes them
+   again and stops.
+5. **Settings of the strategy:** on the Strategies page, choose the file, its pairs, how often it runs
    and a budget if you like. Then switch it on.
-5. **Start:** on the Trading bot page, with a code from your authenticator app.
+6. **Start:** on the Trading bot page, with a code from your authenticator app.
 
 It runs for as long as `pnpm dev` does and this computer is awake, whether the page is open or not.
 After a restart it goes on where it was. Runs that it missed are not made up for. To let it run for
 days, start `pnpm dev` in a terminal window of its own, and keep Windows from going to sleep.
 
-- **Stop** ends its runs and new orders. What it holds keeps its stop-loss and take-profit, which wait
+- **Stop** ends its runs and new orders. Open positions keep their stop-loss and take-profit, which wait
   on Binance, so they also work while this computer is off.
 - **Emergency stop** does the same, and the bot cannot start again before you lift it with a code.
-- **Why did it buy, or not?** Order history lists every order and every signal that was turned down.
+- **Why did it trade, or not?** Order history lists every order and every signal that was turned down.
   Behind each is what the strategy saw, every check with your limit and the actual value, and what
   Binance did with the order.
 
-[docs/decisions/0007-trading-engine.md](docs/decisions/0007-trading-engine.md) explains what happens
+[docs/decisions/0009-long-and-short.md](docs/decisions/0009-long-and-short.md) explains longs and
+shorts, and [docs/decisions/0007-trading-engine.md](docs/decisions/0007-trading-engine.md) what happens
 when something goes wrong, such as an answer that gets lost or a crash.
 
 ## Where the figures come from
 
-Everything is worked out from your history and from Binance's prices, in USDT. The oldest coins count
-as sold first, and money that you put in or take out is never a profit.
+Everything is worked out from your history and from Binance's prices, in USDT. When you sell by hand,
+the oldest coins count as sold first. A trade of the bot counts for the position that it closes. Money
+that you put in or take out is never a profit.
 [docs/decisions/0006-profit.md](docs/decisions/0006-profit.md) has every rule.
 
 - **"How it adds up" on the Dashboard** goes from the money you put in to what your portfolio is worth.

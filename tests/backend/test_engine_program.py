@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from sqlalchemy.orm import Session
@@ -38,12 +39,14 @@ def your_files() -> Iterator[StrategyProcess]:
 
 
 def test_the_order_check_goes_through_a_whole_cycle(bot: Bot, your_files: StrategyProcess) -> None:
+    """A long and a short on the same coin, each with its own stop-loss and take-profit."""
+    bot.me.spot["BTC"][0] = Decimal("0.2")
     bot.set_limits()
     bot.restart(your_files)
     bot.round()
     entered = manage.Entered(
         name="Check",
-        parameters={"distance": "4"},
+        parameters={"opens": "both", "times": "1", "distance": "4"},
         run_every="1h",
         pairs=["BTCUSDT"],
         code_hash=your_files.sources().code_hash("order_check"),
@@ -58,23 +61,26 @@ def test_the_order_check_goes_through_a_whole_cycle(bot: Bot, your_files: Strate
     bot.change(add)
     bot.start()
 
-    def next_reason() -> str | None:
+    def next_signals() -> list[tuple[str, str]]:
         bot.until(bot.next_run())
         bot.round()
         run = bot.last_run(name="Check")
         assert run.error is None
-        return run.reason
+        return [(signal.kind, signal.reason) for signal in bot.signals(run)]
 
-    assert next_reason() == "The first half of the check"
-    [buy] = bot.buys()
-    assert (buy.stop_loss, buy.take_profit, buy.protection) == (48000, 52000, "placed")
-    assert len(bot.placed()) == 2
-    assert next_reason() == "The second half of the check"
-    [buy] = bot.buys()
-    assert buy.closed_at is not None
+    first, second = "The first half of the check", "The second half of the check"
+    assert next_signals() == [("open long", first), ("open short", first)]
+    long, short = bot.positions()
+    assert (long.side, long.stop_loss, long.take_profit) == ("long", 48000, 52000)
+    assert (short.side, short.stop_loss, short.take_profit) == ("short", 52000, 48000)
+    assert {long.protection, short.protection} == {"placed"}
+    assert len(bot.placed()) == 4
+    assert next_signals() == [("close", second), ("close", second)]
+    assert bot.positions(still_open=True) == []
     assert bot.placed() == []
-    assert (next_reason() or "").startswith("The check is complete.")
-    assert len(bot.orders("buy")) == 1
+    [(kind, reason)] = next_signals()
+    assert (kind, reason.startswith("The check is complete.")) == ("hold", True)
+    assert len(bot.orders("open")) == len(bot.orders("close")) == 2
     bot.assert_books_agree()
 
 
@@ -102,8 +108,8 @@ def test_only_one_works_and_it_ends_when_told(bot: Bot) -> None:
     # Stopping the program is not stopping the bot. It goes on when the program is back.
     assert bot.state().status == "running"
     bot.restart()
-    assert bot.run(Signal.buy("goes on")).error is None
-    assert len(bot.orders("buy")) == 1
+    assert bot.run(Signal.open_long("goes on")).error is None
+    assert len(bot.orders("open")) == 1
 
 
 def test_a_start_does_not_take_effect_later_by_surprise(bot: Bot) -> None:

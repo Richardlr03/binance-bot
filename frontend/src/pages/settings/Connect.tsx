@@ -206,31 +206,31 @@ function KeyForm({
   onRefused?: () => void;
 }) {
   const queryClient = useQueryClient();
+  const form = useRef<HTMLFormElement>(null);
   const attempt = useMutation({
     mutationFn: connect,
     // The key does not stay in this page's memory after it was sent.
     gcTime: 0,
-    onSuccess: () => queryClient.invalidateQueries(),
+    onSuccess: () => {
+      // Normally this form is gone in a moment, because the key is being checked. It only stays
+      // when the key was refused at once, and then it must not keep that key. It is emptied before
+      // the page says so, because by then you may be typing the next one.
+      form.current?.reset();
+      return queryClient.invalidateQueries();
+    },
   });
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = event.currentTarget;
-    const typed = new FormData(form);
+    const typed = new FormData(event.currentTarget);
     const keys = {
       api_key: String(typed.get("api_key")),
       ...(hasSecret ? { secret: String(typed.get("secret")) } : {}),
       code: String(typed.get("code")),
     };
-    // Normally this form is gone by then, because the key is being checked. It is only still here
-    // when the key was refused at once, and then it must not keep that key.
-    const forget = () => {
-      form.reset();
-      onRefused?.();
-    };
-    attempt.mutate(keys, { onSuccess: forget });
+    attempt.mutate(keys, { onSuccess: () => onRefused?.() });
   };
   return (
-    <form onSubmit={submit} className="grid max-w-sm gap-4">
+    <form ref={form} onSubmit={submit} className="grid max-w-sm gap-4">
       <Field label="API key" name="api_key" autoComplete="off" spellCheck={false} />
       {hasSecret ? (
         <Field label="Secret key" name="secret" type="password" autoComplete="off" />

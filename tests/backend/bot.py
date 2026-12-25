@@ -20,30 +20,51 @@ from app.engine import manage, state
 from app.engine.catalog import Strategies
 from app.engine.models import (
     BotState,
-    Buy,
-    BuyClose,
     DailyRisk,
     Evaluation,
     OrderRecord,
+    Position,
+    PositionClose,
     RiskDecision,
+    SignalRecord,
     StrategyDay,
+    StrategyPair,
     StrategyRecord,
 )
 from app.engine.program import TradingEngine
 from app.engine.view import Overview, from_saved
+from app.portfolio.connection import request_sync, start_again
 from app.risk.limits import Limits
 from app.risk.settings import save_limits
 from app.strategies.files import Sources
-from app.strategies.interface import DataNeeded, Signal, Snapshot
+from app.strategies.interface import (
+    DataNeeded,
+    PositionSide,
+    Signal,
+    Snapshot,
+    in_one_answer,
+)
 from app.strategies.process import FoundFile, StrategyProblem
 from app.strategies.wire import Answer
 from exchange import Exchange
 from owner import Clock, Owner
 from stand_in import Customer, Row
 
-type Step = Signal | Exception | Callable[[Snapshot], Signal]
+type Wish = Signal | Sequence[Signal]
+type Step = Wish | Exception | Callable[[Snapshot], Wish]
 HOUR = timedelta(hours=1)
 NOTHING = Signal.hold("nothing to do")
+# At 50,000, which is the price that every test begins with.
+LONG = Signal.open_long("goes up", stop_loss=45000, take_profit=60000)
+SHORT = Signal.open_short("goes down", stop_loss=55000, take_profit=40000)
+
+
+def close(*which: int, fraction: float = 1) -> Callable[[Snapshot], Wish]:
+    """Some of the open positions of the strategy, by their place in the list."""
+    return lambda seen: [
+        Signal.close("enough", seen.open_positions[place], fraction) for place in which
+    ]
+
 
 # Wide enough that they never decide anything, unless a test changes one.
 WIDE = Limits(
@@ -96,8 +117,8 @@ class Scripted:
         step = steps.pop(0) if steps else NOTHING
         if isinstance(step, Exception):
             raise step
-        signal = step if isinstance(step, Signal) else step(snapshot)
-        return Answer(signal, {"runs": memory.get("runs", 0) + 1})
+        wish = step(snapshot) if callable(step) else step
+        return Answer(in_one_answer(wish), {"runs": memory.get("runs", 0) + 1})
 
     def close(self) -> None:
         pass
@@ -225,6 +246,23 @@ class Bot:
         self.round()
         return self.last_run(symbol, name)
 
+    def begin_with(self, **funds: str) -> None:
+        """As after a reset of your virtual funds: with a history that begins with these."""
+        self.me.set_funds(**funds)
+        with self.database.begin() as db:
+            start_again(db, "demo", self.clock.now, actor="tester")
+        self.read_account()
+
+    def read_account(self) -> None:
+        """Lets the sync program do its work, whether the engine has asked for it or not."""
+        credential = self.owner.credential()
+        assert credential is not None
+        assert credential.account_id is not None
+        with self.database.begin() as db:
+            request_sync(db, self.clock.advance(minutes=1), credential.account_id, "manual")
+        assert self.owner.work().status == "finished"
+        assert self.owner.figures().error is None
+
     # --- What is in the records ---
 
     def all(self, table: type[Any], **conditions: Any) -> list[Any]:
@@ -239,10 +277,23 @@ class Bot:
         assert found, "it did not run"
         return found[-1]
 
+    def signals(self, run: Evaluation | None = None) -> list[SignalRecord]:
+        """Of the last run, or of this one."""
+        return self.all(SignalRecord, evaluation_id=(run or self.all(Evaluation)[-1]).id)
+
+    def signal(self, run: Evaluation | None = None) -> SignalRecord:
+        """When there was only one."""
+        [found] = self.signals(run)
+        return found
+
+    def decisions(self, run: Evaluation | None = None) -> list[RiskDecision]:
+        """One for each signal, except for those that were never decided."""
+        numbers = [signal.id for signal in self.signals(run)]
+        found: list[RiskDecision] = self.all(RiskDecision)
+        return [decision for decision in found if decision.signal_id in numbers]
+
     def decision(self, run: Evaluation | None = None) -> RiskDecision:
-        run = run or self.all(Evaluation)[-1]
-        [found] = self.all(RiskDecision, evaluation_id=run.id)
-        assert isinstance(found, RiskDecision)
+        [found] = self.decisions(run)
         return found
 
     def state(self) -> BotState:
@@ -259,12 +310,18 @@ class Bot:
         found: list[OrderRecord] = self.all(OrderRecord)
         return [order for order in found if purpose in (None, order.purpose)]
 
-    def buys(self, *, still_open: bool | None = None) -> list[Buy]:
-        found: list[Buy] = self.all(Buy)
-        return [b for b in found if still_open in (None, b.closed_at is None)]
+    def positions(
+        self, side: PositionSide | None = None, *, still_open: bool | None = None
+    ) -> list[Position]:
+        found: list[Position] = self.all(Position)
+        return [
+            position
+            for position in found
+            if side in (None, position.side) and still_open in (None, position.closed_at is None)
+        ]
 
-    def closes(self) -> list[BuyClose]:
-        return self.all(BuyClose)
+    def closes(self) -> list[PositionClose]:
+        return self.all(PositionClose)
 
     def today(self) -> DailyRisk:
         found: DailyRisk = self.all(DailyRisk)[-1]
@@ -272,6 +329,9 @@ class Bot:
 
     def strategy_days(self) -> list[StrategyDay]:
         return self.all(StrategyDay)
+
+    def pairs(self, name: str = "A") -> list[StrategyPair]:
+        return self.all(StrategyPair, strategy_id=self.strategies[name])
 
     def strategy(self, name: str = "A") -> StrategyRecord:
         [found] = self.all(StrategyRecord, id=self.strategies[name])
@@ -311,8 +371,8 @@ class Bot:
         """The records of the bot and the exchange say the same."""
         for coin in coins:
             symbol = f"{coin}USDT"
-            left = sum((b.remaining for b in self.buys(still_open=True) if b.symbol == symbol), 0)
-            assert left <= self.me.total(coin), coin
+            longs = [p for p in self.positions("long", still_open=True) if p.symbol == symbol]
+            assert sum(long.remaining for long in longs) <= self.me.total(coin), coin
             there = {row["clientOrderId"]: row for row in self.me.orders[symbol]}
             for order in self.all(OrderRecord, symbol=symbol):
                 if order.client_order_id not in there:

@@ -13,8 +13,9 @@ import { Page, Pane } from "../../shell/Frame";
 import { Change } from "../../ui/Amount";
 import { Attention } from "../../ui/Notice";
 import { Used } from "../../ui/Used";
+import { openOf } from "../bot/BotPage";
 import { RunLink } from "../bot/Last";
-import { every, SIGNALS } from "../bot/words";
+import { every, nameOfSignal } from "../bot/words";
 import { OnOff, PairSwitch } from "./switches";
 
 export function StrategiesPage() {
@@ -61,7 +62,7 @@ export function StrategiesPage() {
 }
 
 function OneStrategy({ strategy }: { strategy: Strategy }) {
-  const { id, name, file, budget, used, open_buys: buys, next_run_at: next } = strategy;
+  const { id, name, file, budget, used, next_run_at: next } = strategy;
   return (
     <li className="grid gap-3 border-t border-rule py-4">
       <div className="flex items-start justify-between gap-4">
@@ -95,8 +96,8 @@ function OneStrategy({ strategy }: { strategy: Strategy }) {
           </dd>
         </div>
         <div>
-          <dt className="text-small text-muted">Open buys</dt>
-          <dd>{buys}</dd>
+          <dt className="text-small text-muted">Open positions</dt>
+          <dd>{openOf(strategy)}</dd>
         </div>
         <div>
           <dt className="text-small text-muted">Realised so far</dt>
@@ -136,9 +137,10 @@ function Pairs({ strategy }: { strategy: Strategy }) {
   );
 }
 
-function Answer({ of: { error, signal, reason } }: { of: LastRun }) {
+function Answer({ of: { error, signals } }: { of: LastRun }) {
   if (error) return <span className="text-attention">{error}</span>;
-  return signal ? `${SIGNALS[signal]}. ${reason}` : "Not finished";
+  const lines = signals.map((signal) => `${nameOfSignal(signal)}. ${signal.reason}`);
+  return <span className="whitespace-pre-line">{lines.join("\n") || "Not finished"}</span>;
 }
 
 function Files({ data: { files, strategies } }: { data: Strategies }) {

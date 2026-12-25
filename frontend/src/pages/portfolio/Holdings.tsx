@@ -97,8 +97,10 @@ function Known({ value, format }: { value: string | null; format: (value: string
   return value === null ? <Unknown /> : format(value);
 }
 
-function Unrealised({ of: { cost, unrealised } }: { of: Holding }) {
+function Unrealised({ of: holding }: { of: Holding }) {
+  const { unrealised } = holding;
   if (unrealised === null) return <Unknown />;
+  const cost = fullCost(holding);
   const ratio = cost && !isZero(cost) ? divide(unrealised, cost) : null;
   return (
     <>
@@ -113,15 +115,38 @@ function Unrealised({ of: { cost, unrealised } }: { of: Holding }) {
 }
 
 function Where({ holding, onlySpot }: { holding: Holding; onlySpot: boolean }) {
-  const text = whereItIs(holding, onlySpot);
-  return text ? (
-    <span className="block text-small whitespace-normal text-muted">{text}</span>
-  ) : null;
+  const texts = [whereItIs(holding, onlySpot), ...soldByShorts(holding)].filter(Boolean);
+  return texts.map((text) => (
+    <span key={text} className="block text-small whitespace-normal text-muted">
+      {text}
+    </span>
+  ));
+}
+
+type Costs = Pick<Holding, "cost" | "total" | "in_shorts" | "shorts_entry">;
+
+/** Also of the coins that open shorts sold, because they come back. */
+function fullCost({ cost, shorts_entry: got }: Omit<Costs, "total">): string | null {
+  return cost === null ? null : addAll([cost, got ?? "0"]);
 }
 
 /** What one coin cost. Null while that is not known, and for something that was free. */
-export function averageCost({ cost, total }: Pick<Holding, "cost" | "total">): string | null {
-  return cost === null || isZero(cost) || isZero(total) ? null : divide(cost, total);
+export function averageCost(holding: Costs): string | null {
+  const cost = fullCost(holding);
+  const coins = addAll([holding.total, holding.in_shorts ?? "0"]);
+  return cost === null || isZero(cost) || isZero(coins) ? null : divide(cost, coins);
+}
+
+/** Why the value and the cost are smaller than you would expect. Nothing without open shorts. */
+export function soldByShorts({
+  in_shorts: coins,
+  shorts_entry: got,
+}: Pick<Holding, "in_shorts" | "shorts_entry">): string[] {
+  if (!coins || !got || isZero(coins)) return [];
+  return [
+    `${formatQuantity(coins)} more is sold by open shorts`,
+    `The ${formatMoney(got)} USDT they got is taken off the cost`,
+  ];
 }
 
 /** "Spot 0.5 (0.1 in open orders), Simple Earn 2", or nothing when all of it is just in Spot. */

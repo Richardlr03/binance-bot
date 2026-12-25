@@ -283,7 +283,8 @@ def test_the_portfolio(signed_in: TestClient, owner: Owner, clock: Clock, only: 
     owner.work()
     shown = signed_in.get("/api/portfolio").json()
     # The sync does not know any prices. Those come with the figures, right after it.
-    unknown = dict.fromkeys(("price", "value", "cost", "unrealised"))
+    names = ("price", "value", "cost", "unrealised", "in_shorts", "shorts_entry")
+    unknown = dict.fromkeys(names)
     assert [_plain(row) for row in shown["holdings"]] == [
         {"asset": "BNB", "spot": 0, "funding": 3, "earn": 0, "in_orders": 0, "total": 3} | unknown,
         {"asset": "BTC", "spot": 0.01, "funding": 0, "earn": 0, "in_orders": 0.005, "total": 0.01}

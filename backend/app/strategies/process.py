@@ -92,7 +92,7 @@ class StrategyProcess:
             }
         )
         try:
-            return Answer(signals.validate_python(answer["signal"]), answer["memory"])
+            return Answer(signals.validate_python(answer["signals"]), answer["memory"])
         except ValidationError:
             raise StrategyProblem("The answer of the strategy cannot be read.") from None
 

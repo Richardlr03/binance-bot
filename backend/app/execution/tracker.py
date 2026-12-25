@@ -29,17 +29,20 @@ from app.engine.models import (
     UNFINISHED,
     UNSETTLED,
     BotState,
-    Buy,
     CloseKind,
     OrderEvent,
     OrderRecord,
     OrderStatus,
+    Position,
     Purpose,
     RiskDecision,
+    SignalRecord,
+    StrategyPair,
     StrategyRecord,
 )
 from app.engine.state import ENGINE
-from app.execution.booking import Trade, book_fills, close_buys, open_buy
+from app.engine.view import PREFIX
+from app.execution.booking import Trade, book_fills, close_position, open_position
 from app.execution.sender import (
     Both,
     FillNow,
@@ -49,25 +52,34 @@ from app.execution.sender import (
     TakeProfit,
     is_clear_no,
 )
-from app.portfolio.records import NotUnderstood, moment, positive, text
-from app.risk.rules import PairRules
+from app.portfolio.records import NotUnderstood, moment, positive, spot_balances, text
+from app.risk.rules import QUOTE, PairRules
+from app.strategies.interface import PositionSide
 
 type Group = Sequence[OrderRecord]
 
-# Every order of the bot has an ID that begins like this, so that another copy can be noticed.
-PREFIX = "bnbot-"
 # An order is valid for five seconds. One that Binance does not know after this was never placed.
 SURELY_KNOWN = timedelta(seconds=15)
 # An order that Binance did know does not disappear, unless Demo Trading was reset.
 SURELY_GONE = timedelta(minutes=1)
-# After this many refusals, the buy is sold instead of protected.
+# After this many refusals, the position is closed instead of protected.
 MOST_REFUSALS = 3
-COINS_NOT_FREE = "Its coins are not free, most likely because of an order of yours on Binance."
+# What a long and a short need for their stop-loss and take-profit.
+NOT_FREE: Mapping[PositionSide, str] = {
+    "long": "Its coins are not free, most likely because of an order of yours on Binance.",
+    "short": "There is not enough free USDT to buy it back, most likely because of an order of "
+    "yours on Binance.",
+}
+PRICE_HAS_PASSED = "The price has passed it already."
+NEEDS_MORE_USDT = (
+    "Binance wanted more free USDT for the stop-loss of a short than there was, so the bot bought "
+    "it back at once."
+)
 
 WAITS: frozenset[Purpose] = frozenset({"stop-loss", "take-profit"})
 _ENDED = {"FILLED", "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}
 _KINDS: Mapping[Purpose, CloseKind] = {
-    "sell": "signal",
+    "close": "signal",
     "stop-loss": "stop-loss",
     "take-profit": "take-profit",
     "unprotected": "unprotected",
@@ -95,6 +107,14 @@ class Heard:
     @property
     def ended(self) -> bool:
         return self.status in _ENDED
+
+
+def read_balances(account: Any) -> dict[str, tuple[Decimal, Decimal]]:
+    """Of the Spot wallet: free, and locked in orders."""
+    try:
+        return spot_balances(account)
+    except (NotUnderstood, AttributeError) as problem:
+        raise UnexpectedAnswer(f"Your balances cannot be read: {problem}.") from None
 
 
 def new_id() -> str:
@@ -135,12 +155,17 @@ class Tracker:
 
     @contextmanager
     def changing(self) -> Iterator[tuple[Session, BotState]]:
-        """For everything that changes orders or buys.
+        """For everything that changes orders or positions.
 
         An emergency stop waits until this is saved. What is saved after it sees it.
         """
         with self._database.begin() as db:
             yield db, db.scalars(select(BotState).with_for_update(read=True)).one()
+
+    def free_usdt(self) -> Decimal:
+        """What an order could spend at this moment."""
+        account = self._binance.get(endpoints.ACCOUNT, omitZeroBalances="true")
+        return read_balances(account).get(QUOTE, (Decimal(0), Decimal(0)))[0]
 
     # --- Which orders there are ---
 
@@ -333,38 +358,41 @@ class Tracker:
             order.ended_by, note = _who_ended_it(heard, by_bot=by_bot, traded=traded)
         if trades:
             fills = book_fills(db, order.account_id, order.symbol, order.side, trades, order)
-            if order.purpose == "buy":
-                open_buy(db, order, fills, rules)
+            if order.purpose == "open":
+                open_position(db, order, fills, rules)
             else:
-                order.realised_pnl = close_buys(db, order, fills, _KINDS[order.purpose], rules)
+                order.realised_pnl = close_position(db, order, fills, _KINDS[order.purpose], rules)
         self._move(db, order, status, note, heard.row)
         record_order(db, now, order)
 
     def _after_waiting(self, db: Session, orders: Sequence[OrderRecord]) -> None:
-        assert orders[0].buy_id is not None  # noqa: S101
-        buy = db.get_one(Buy, orders[0].buy_id, with_for_update=True)
-        if buy.remaining == 0 or buy.protection == "refused":
+        position = db.get_one(Position, orders[0].position_id, with_for_update=True)
+        if position.remaining == 0 or position.protection == "refused":
             return
         if all(order.ended_by == "you" for order in orders):
-            buy.protection = "removed"
-            buy.protection_note = "You cancelled it on Binance, so the bot does not put it back."
+            position.protection = "removed"
+            position.protection_note = (
+                "You cancelled it on Binance, so the bot does not put it back."
+            )
             _record_protection(
-                db, self._now(), buy, "You cancelled a stop-loss or take-profit", "warning"
+                db, self._now(), position, "You cancelled a stop-loss or take-profit", "warning"
             )
         else:
-            buy.protection, buy.protection_note = "needed", None
+            position.protection, position.protection_note = "needed", None
 
     # --- Cancelling ---
 
-    def release(self, buys: Sequence[int]) -> bool:
-        """Cancels the stop-loss and take-profit of these buys, because the bot sells them.
+    def release(self, position_id: int) -> bool:
+        """Cancels the stop-loss and take-profit of this position, because the bot closes it.
 
-        False when that is not certain yet. They are put back for whatever is not sold.
+        False when that is not certain yet. They are put back for whatever is not closed.
         """
         for group in self.unfinished():
-            if group[0].purpose in WAITS and group[0].buy_id in buys:
+            if group[0].purpose in WAITS and group[0].position_id == position_id:
                 self.cancel(group)
-        return all(self.settle(group) for group in self.unfinished() if group[0].buy_id in buys)
+        return all(
+            self.settle(group) for group in self.unfinished() if group[0].position_id == position_id
+        )
 
     def cancel(self, group: Group, heard: Mapping[str, Heard] | None = None) -> None:
         """Safe to repeat. What became of them is asked afterwards, whatever the answer is."""
@@ -374,10 +402,10 @@ class Tracker:
                 order = db.get_one(OrderRecord, order.id, with_for_update=True)
                 if order.status in UNFINISHED and order.status != "cancelling":
                     self._move(db, order, "cancelling")
-            if group[0].buy_id is not None:
-                buy = db.get_one(Buy, group[0].buy_id, with_for_update=True)
-                if buy.protection == "placed":
-                    buy.protection = "needed"
+            if group[0].position_id is not None:
+                position = db.get_one(Position, group[0].position_id, with_for_update=True)
+                if position.protection == "placed":
+                    position.protection = "needed"
         number = group[0].binance_order_id or (first.number if first else None)
         list_number = group[0].binance_list_id or (first.list_number if first else None)
         try:
@@ -399,9 +427,9 @@ class Tracker:
                 order.binance_order_id, order.binance_list_id = one.number, one.list_number
                 if order.status != "open":
                     self._move(db, order, "open", None, one.row)
-            assert group[0].buy_id is not None  # noqa: S101
-            buy = db.get_one(Buy, group[0].buy_id, with_for_update=True)
-            buy.protection, buy.protection_note, buy.refusals = "placed", None, 0
+            position = db.get_one(Position, group[0].position_id, with_for_update=True)
+            position.protection, position.protection_note = "placed", None
+            position.refusals = 0
 
     def _note_unknown(self, group: Group, problem: BinanceProblem) -> None:
         with self.changing() as (db, _):
@@ -425,18 +453,24 @@ class Tracker:
                 order.finished_at = self._now()
                 self._move(db, order, "rejected", str(problem))
                 record_order(db, self._now(), order)
-            if group[0].buy_id is None or not isinstance(problem, RequestRefused):
+            if group[0].purpose not in WAITS or not isinstance(problem, RequestRefused):
                 return
-            buy = db.get_one(Buy, group[0].buy_id, with_for_update=True)
-            if _coins_are_not_free(problem):
+            position = db.get_one(Position, group[0].position_id, with_for_update=True)
+            not_free = _balance_is_not_free(problem)
+            if not_free and position.side == "long":
                 # Selling it would fail for the same reason.
-                note_coins_not_free(db, self._now(), buy)
+                note_not_free(db, self._now(), position)
                 return
-            buy.refusals += 1
+            position.refusals += 1
             if _price_has_passed(problem):
-                give_up_protection(db, self._now(), buy, "The price has passed it already.")
-            elif buy.refusals >= MOST_REFUSALS:
-                give_up_protection(db, self._now(), buy, str(problem))
+                give_up_protection(db, self._now(), position, PRICE_HAS_PASSED)
+            elif position.refusals >= MOST_REFUSALS:
+                give_up_protection(db, self._now(), position, str(problem))
+                if not_free:
+                    # Otherwise the next short would end in the same way.
+                    switch_off(db, self._now(), position.symbol, NEEDS_MORE_USDT)
+            elif not_free:
+                note_not_free(db, self._now(), position)
 
     def _move(
         self,
@@ -503,14 +537,14 @@ def with_fee_worth(trade: Trade, price: Decimal) -> Trade:
 
 
 def _as_new(order: OrderRecord) -> NewOrder:
-    common = order.client_order_id, order.symbol
+    what = order.client_order_id, order.symbol, order.side, order.requested_quantity
     if order.purpose == "stop-loss":
         assert order.stop_price is not None  # noqa: S101
-        return StopLoss(*common, order.requested_quantity, order.stop_price)
+        return StopLoss(*what, order.stop_price)
     assert order.limit_price is not None  # noqa: S101
     if order.purpose == "take-profit":
-        return TakeProfit(*common, order.requested_quantity, order.limit_price)
-    return FillNow(*common, order.side, order.requested_quantity, order.limit_price)
+        return TakeProfit(*what, order.limit_price)
+    return FillNow(*what, order.limit_price)
 
 
 def _take_profit_began(group: Group, heard: Mapping[str, Heard]) -> bool:
@@ -523,24 +557,40 @@ def _take_profit_began(group: Group, heard: Mapping[str, Heard]) -> bool:
     )
 
 
-def give_up_protection(db: Session, now: datetime, buy: Buy, why: str) -> None:
-    """The bot sells a buy that cannot have the stop-loss or take-profit you decided on."""
-    if buy.protection != "needed":
+def give_up_protection(db: Session, now: datetime, position: Position, why: str) -> None:
+    """The bot closes one that cannot have the stop-loss or take-profit you decided on."""
+    if position.protection != "needed":
         return
-    buy.protection = "refused"
-    buy.protection_note = f"Binance does not accept its stop-loss or take-profit. {why}"
-    _record_protection(db, now, buy, "A stop-loss or take-profit is not possible", "error")
+    position.protection = "refused"
+    position.protection_note = f"Binance does not accept its stop-loss or take-profit. {why}"
+    _record_protection(db, now, position, "A stop-loss or take-profit is not possible", "error")
 
 
-def note_coins_not_free(db: Session, now: datetime, buy: Buy) -> None:
+def note_not_free(db: Session, now: datetime, position: Position) -> None:
     """Placing it is tried again at every check."""
-    if buy.protection_note != COINS_NOT_FREE:
-        buy.protection_note = COINS_NOT_FREE
-        _record_protection(db, now, buy, "A stop-loss or take-profit cannot be placed", "warning")
+    if position.protection_note != NOT_FREE[position.side]:
+        position.protection_note = NOT_FREE[position.side]
+        _record_protection(
+            db, now, position, "A stop-loss or take-profit cannot be placed", "warning"
+        )
+
+
+def switch_off(db: Session, now: datetime, symbol: str, why: str) -> None:
+    """For every strategy, until you switch the pair on again."""
+    for pair in db.scalars(select(StrategyPair).where(StrategyPair.symbol == symbol)):
+        pair.enabled, pair.changed_at, pair.reason = False, now, why
+
+
+def note_not_closed(db: Session, now: datetime, position: Position, why: str) -> None:
+    """It has no stop-loss, and it cannot be closed either. That is tried again all the time."""
+    note = f"Binance does not accept its stop-loss or take-profit, and it is still open. {why}"
+    if position.protection_note != note:
+        position.protection_note = note
+        _record_protection(db, now, position, "A position cannot be closed now", "error")
 
 
 def _record_protection(
-    db: Session, now: datetime, buy: Buy, event: str, severity: Severity
+    db: Session, now: datetime, position: Position, event: str, severity: Severity
 ) -> None:
     audit.record(
         db,
@@ -550,19 +600,20 @@ def _record_protection(
         event=event,
         severity=severity,
         related_ids={
-            "buy": buy.id,
-            "strategy": buy.strategy_id,
-            "evaluation": _run_of(db, db.get_one(OrderRecord, buy.order_id)),
+            "position": position.id,
+            "strategy": position.strategy_id,
+            "evaluation": _run_of(db, db.get_one(OrderRecord, position.order_id)),
         },
         details={
-            "strategy": _name_of(db, buy.strategy_id),
-            "pair": buy.symbol,
-            "reason": buy.protection_note,
+            "strategy": _name_of(db, position.strategy_id),
+            "pair": position.symbol,
+            "position": f"{position.side} #{position.id}",
+            "reason": position.protection_note,
         },
     )
 
 
-def _coins_are_not_free(problem: BinanceProblem) -> bool:
+def _balance_is_not_free(problem: BinanceProblem) -> bool:
     return "insufficient balance" in str(problem).lower()
 
 
@@ -611,12 +662,21 @@ _RESULTS: Mapping[OrderStatus, tuple[str, Severity]] = {
 }
 
 
+_PURPOSES: Mapping[Purpose, str] = {
+    "open": "open a {}",
+    "close": "close a {}",
+    "stop-loss": "stop-loss of a {}",
+    "take-profit": "take-profit of a {}",
+    "unprotected": "close a {} without a stop-loss",
+}
+
+
 def record_order(db: Session, now: datetime, order: OrderRecord) -> None:
     event, severity = _RESULTS[order.status]
     details = {
         "strategy": _name_of(db, order.strategy_id),
         "pair": order.symbol,
-        "purpose": order.purpose,
+        "purpose": _PURPOSES[order.purpose].format(order.position_side),
         "quantity": f"{order.executed_quantity:f}",
         "asked for": f"{order.requested_quantity:f}",
         "USDT": f"{order.executed_usdt:f}",
@@ -639,10 +699,14 @@ def record_order(db: Session, now: datetime, order: OrderRecord) -> None:
 
 
 def _run_of(db: Session, order: OrderRecord) -> int | None:
-    """The run that led to an order. For a stop-loss, that is the one that bought."""
-    if order.buy_id is not None:
-        order = db.get_one(OrderRecord, db.get_one(Buy, order.buy_id).order_id)
-    return db.scalar(select(RiskDecision.evaluation_id).where(RiskDecision.id == order.decision_id))
+    """The run that led to an order. For a stop-loss, that is the one that opened the position."""
+    if order.decision_id is None:
+        order = db.get_one(OrderRecord, db.get_one(Position, order.position_id).order_id)
+    return db.scalar(
+        select(SignalRecord.evaluation_id)
+        .join(RiskDecision, RiskDecision.signal_id == SignalRecord.id)
+        .where(RiskDecision.id == order.decision_id)
+    )
 
 
 def _name_of(db: Session, strategy_id: int) -> str:

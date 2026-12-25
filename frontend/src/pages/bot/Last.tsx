@@ -8,7 +8,15 @@ import { Change } from "../../ui/Amount";
 import { Unknown } from "../../ui/Sum";
 import { type Column, Line, Table } from "../../ui/Table";
 import { To } from "../NothingYet";
-import { filled, type Outcome, outcomeOfRun, PURPOSES, SIGNALS } from "./words";
+import {
+  type Answer,
+  answersOf,
+  filled,
+  nameOfOrder,
+  nameOfSignal,
+  type Outcome,
+  outcomeOfSignal,
+} from "./words";
 
 /** Leads to everything about one run: the signal, every check and what became of it. */
 export function RunLink({ run, children }: { run: number; children: ReactNode }) {
@@ -33,19 +41,41 @@ export function Told({ outcome: { text, more, needsYou } }: { outcome: Outcome }
   );
 }
 
-const SIGNAL_COLUMNS: Column<Run>[] = [
-  {
-    name: "When",
-    show: (run) => (
-      <span className="font-normal">
-        <RunLink run={run.id}>{formatMoment(run.scheduled_at)}</RunLink>
-      </span>
-    ),
-  },
-  { name: "Signal", isText: true, show: (run) => <Signal of={run} /> },
-  { name: "Strategy", isText: true, show: ({ strategy }) => strategy },
-  { name: "What came of it", isText: true, show: (run) => <Told outcome={outcomeOfRun(run)} /> },
-];
+const WHEN: Column<Answer> = {
+  name: "When",
+  show: ({ run }) => (
+    <span className="font-normal">
+      <RunLink run={run.id}>{formatMoment(run.scheduled_at)}</RunLink>
+    </span>
+  ),
+};
+const SIGNAL: Column<Answer> = {
+  name: "Signal",
+  isText: true,
+  show: (answer) => <Signal of={answer} />,
+};
+const OUTCOME: Column<Answer> = {
+  name: "What came of it",
+  isText: true,
+  show: ({ run, signal }) => <Told outcome={outcomeOfSignal(signal, run.error)} />,
+};
+const STRATEGY: Column<Answer> = {
+  name: "Strategy",
+  isText: true,
+  show: ({ run }) => run.strategy,
+};
+
+/** Every signal of these runs. */
+export function Signals({ runs, ofOneStrategy = false }: { runs: Run[]; ofOneStrategy?: boolean }) {
+  return (
+    <Table
+      columns={[WHEN, SIGNAL, ...(ofOneStrategy ? [] : [STRATEGY]), OUTCOME]}
+      rows={answersOf(runs)}
+      keyOf={({ key }) => key}
+      narrow={(answer) => <SignalOnPhone answer={answer} />}
+    />
+  );
+}
 
 export function LastSignals({ runs }: { runs: Run[] }) {
   return (
@@ -55,27 +85,23 @@ export function LastSignals({ runs }: { runs: Run[] }) {
       </h2>
       {runs.length === 0 ? (
         <p className="text-muted">
-          No strategy has wanted to buy or sell yet. Runs with nothing to do are on the page of each
-          strategy.
+          No strategy has wanted to open or close anything yet. Runs with nothing to do are on the
+          page of each strategy.
         </p>
       ) : (
-        <Table
-          columns={SIGNAL_COLUMNS}
-          rows={runs}
-          keyOf={({ id }) => id}
-          narrow={(run) => <RunOnPhone run={run} />}
-        />
+        <Signals runs={runs} />
       )}
     </Pane>
   );
 }
 
-export function RunOnPhone({ run }: { run: Run }) {
+function SignalOnPhone({ answer }: { answer: Answer }) {
+  const { run, signal } = answer;
   return (
     <>
-      <Signal of={run} />
+      <Signal of={answer} />
       <div className="py-1">
-        <Told outcome={outcomeOfRun(run)} />
+        <Told outcome={outcomeOfSignal(signal, run.error)} />
       </div>
       <Line
         isSmall
@@ -86,12 +112,14 @@ export function RunOnPhone({ run }: { run: Run }) {
   );
 }
 
-export function Signal({ of: { signal, symbol, reason } }: { of: Run }) {
+function Signal({ of: { run, signal } }: { of: Answer }) {
   return (
     <>
-      {signal ? `${SIGNALS[signal]} ` : ""}
-      <span className="font-medium">{symbol}</span>
-      {reason ? <span className="block max-w-prose text-small text-muted">{reason}</span> : null}
+      {signal ? `${nameOfSignal(signal)} ` : ""}
+      <span className="font-medium">{run.symbol}</span>
+      {signal ? (
+        <span className="block max-w-prose text-small text-muted">{signal.reason}</span>
+      ) : null}
     </>
   );
 }
@@ -122,13 +150,13 @@ export function LastOrders({ entries }: { entries: Entry[] }) {
         Last trades
       </h2>
       {entries.length === 0 ? (
-        <p className="text-muted">The bot has not bought or sold anything yet.</p>
+        <p className="text-muted">The bot has not opened or closed anything yet.</p>
       ) : (
         <>
           <Table
             columns={ORDER_COLUMNS}
             rows={entries}
-            keyOf={({ run_id: run, purpose, at }) => `${run} ${purpose} ${at}`}
+            keyOf={({ id }) => id}
             narrow={(entry) => (
               <>
                 <Line
@@ -157,11 +185,11 @@ export function LastOrders({ entries }: { entries: Entry[] }) {
   );
 }
 
-function What({ of: { purpose, symbol, strategy } }: { of: Entry }) {
+function What({ of: entry }: { of: Entry }) {
   return (
     <>
-      {PURPOSES[purpose]} <span className="font-medium">{symbol}</span>
-      <span className="block text-small text-muted">{strategy}</span>
+      {nameOfOrder(entry)} <span className="font-medium">{entry.symbol}</span>
+      <span className="block text-small text-muted">{entry.strategy}</span>
     </>
   );
 }

@@ -1,9 +1,11 @@
 import type { EntryKind, Outcome, WantedEntries } from "../../api/bot";
+import { numberIn, oneOf, pageIn } from "../../lib/address";
 import { beginningOf, readDay } from "../../lib/dates";
 
 export const KINDS: Record<EntryKind, string> = {
-  buy: "Buy",
-  sell: "Sale by a signal",
+  "open long": "Open long",
+  "open short": "Open short",
+  close: "Close",
   "stop-loss": "Stop-loss",
   "take-profit": "Take-profit",
 };
@@ -35,16 +37,8 @@ export function readEntries(search: Record<string, unknown>): Required<EntrySear
     outcome: oneOf(OUTCOMES, search.outcome),
     from: readDay(search.from),
     to: readDay(search.to),
-    page: numberIn(search.page, 2),
+    page: pageIn(search.page),
   };
-}
-
-function numberIn(value: unknown, smallest: number): number | undefined {
-  return Number.isInteger(value) && Number(value) >= smallest ? Number(value) : undefined;
-}
-
-function oneOf<Name extends string>(names: Record<Name, string>, value: unknown): Name | undefined {
-  return typeof value === "string" && Object.hasOwn(names, value) ? (value as Name) : undefined;
 }
 
 /** The list shows times on your own clock, so your own days count here. */

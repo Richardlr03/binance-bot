@@ -15,11 +15,17 @@ import { WinRate } from "./WinRate";
 
 const TimeChart = lazy(() => import("../../charts/TimeChart"));
 
-const COLUMNS: Column<CoinResult>[] = [
+const REWARDS: Column<CoinResult> = {
+  name: "Interest and airdrops",
+  from: "xl",
+  show: ({ rewards }) => <Change value={rewards} />,
+};
+
+const COLUMNS = (hasRewards: boolean): Column<CoinResult>[] => [
   { name: "Coin", show: ({ asset }) => asset },
   { name: "Realised", show: ({ realised }) => <Change value={realised} /> },
   { name: "Unrealised", show: ({ unrealised }) => <Change value={unrealised} /> },
-  { name: "Rewards", from: "xl", show: ({ rewards }) => <Change value={rewards} /> },
+  ...(hasRewards ? [REWARDS] : []),
   { name: "Profit", show: ({ profit }) => <Change value={profit} /> },
   { name: "Win rate", show: (coin) => <WinRate of={coin} /> },
   { name: "Value", show: ({ value }) => formatMoney(value) },
@@ -38,7 +44,7 @@ export function Coins({ coins }: { coins: CoinResult[] }) {
         <p className="text-muted">You had no coins in this period.</p>
       ) : (
         <Table
-          columns={COLUMNS}
+          columns={COLUMNS(coins.some(({ rewards }) => !isZero(rewards)))}
           rows={coins}
           keyOf={({ asset }) => asset}
           narrow={(coin) => (
@@ -52,7 +58,7 @@ export function Coins({ coins }: { coins: CoinResult[] }) {
                 {formatMoney(coin.unrealised, { signed: true })}
                 {isZero(coin.rewards)
                   ? ""
-                  : `, rewards ${formatMoney(coin.rewards, { signed: true })}`}
+                  : `, interest and airdrops ${formatMoney(coin.rewards, { signed: true })}`}
                 . Worth {formatMoney(coin.value)}.
               </p>
             </>
@@ -142,6 +148,12 @@ export function OneCoin({
           table={<Table columns={DAYS} rows={data.days.toReversed()} keyOf={({ day }) => day} />}
         />
       ) : null}
+      {data?.days.some(({ in_shorts: sold }) => !isZero(sold)) ? (
+        <p className="max-w-prose pt-3 text-small text-muted">
+          Until an open short buys its coins back, they are not in the value, and what it got for
+          them is taken off the cost.
+        </p>
+      ) : null}
     </Pane>
   );
 }
@@ -151,13 +163,18 @@ function mostImportant(coins: CoinResult[]): string | undefined {
   return coins.toSorted((a, b) => size(b) - size(a))[0]?.asset;
 }
 
-function figures({ quantity, price, value, cost }: CoinDay): Figure[] {
+function figures({ quantity, price, value, cost, in_shorts: sold }: CoinDay): Figure[] {
   return [
     { name: "Value", value, kind: "amount" },
     { name: "Cost", value: cost, kind: "amount" },
     { name: "Amount", value: quantity, kind: "quantity" },
+    ...(isZero(sold)
+      ? []
+      : [{ name: "Sold by open shorts", value: sold, kind: "quantity" as const }]),
     // Without the coin there is no price either, and then nobody needs it.
-    ...(isZero(quantity) ? [] : [{ name: "Price", value: price, kind: "price" as const }]),
+    ...(isZero(quantity) && isZero(sold)
+      ? []
+      : [{ name: "Price", value: price, kind: "price" as const }]),
   ];
 }
 

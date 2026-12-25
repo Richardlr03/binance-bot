@@ -1,6 +1,6 @@
 // Your strategies: the files that there are, and what each one may do.
 import { queryOptions } from "@tanstack/react-query";
-import type { SignalKind } from "./bot";
+import type { SignalRow } from "./bot";
 import { request } from "./client";
 import type { LimitName } from "./risk";
 
@@ -43,8 +43,8 @@ export interface StrategyPair {
 export interface LastRun {
   id: number;
   scheduled_at: string;
-  signal: SignalKind | null;
-  reason: string | null;
+  /** Empty when it gave no answer. Then `error` says why. */
+  signals: Pick<SignalRow, "kind" | "side" | "reason">[];
   error: string | null;
 }
 
@@ -66,8 +66,10 @@ export interface Strategy {
   /** Null while it is not going to run. */
   next_run_at: string | null;
   budget: string | null;
+  /** What its open positions were worth when they opened. */
   used: string;
-  open_buys: number;
+  open_longs: number;
+  open_shorts: number;
   realised: string;
   risk_limits: Partial<Record<LimitName, string>>;
   pairs: StrategyPair[];
@@ -90,8 +92,14 @@ export interface EnteredStrategy {
   risk_limits: Partial<Record<LimitName, string>>;
 }
 
+/** The pairs that a strategy can trade now. */
+export interface PairsToTrade {
+  symbols: string[];
+  /** Coins of yours that shorts may sell at most. A pair without any is not in it. */
+  coins_for_shorts: Record<string, string>;
+}
+
 const EVERY_TEN_SECONDS = 10_000;
-const EVERY_HOUR = 3_600_000;
 
 export const strategiesQuery = queryOptions({
   queryKey: ["strategies"],
@@ -99,11 +107,10 @@ export const strategiesQuery = queryOptions({
   refetchInterval: EVERY_TEN_SECONDS,
 });
 
-/** The pairs that a strategy can trade now. */
 export const pairsQuery = queryOptions({
   queryKey: ["pairs"],
-  queryFn: () => request<string[]>("GET", "/api/pairs"),
-  staleTime: EVERY_HOUR,
+  queryFn: () => request<PairsToTrade>("GET", "/api/pairs"),
+  refetchInterval: EVERY_TEN_SECONDS,
 });
 
 export function createStrategy(entered: EnteredStrategy & { file: string }) {

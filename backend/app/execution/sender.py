@@ -29,20 +29,26 @@ class FillNow:
 
 @dataclass(frozen=True)
 class StopLoss:
-    """Waits on Binance. Sells at the market price once the price has fallen to `stop_price`."""
+    """Waits on Binance. Trades at the market price once the price has reached `stop_price`.
+
+    That is below the price for a long, which it sells, and above it for a short, which it buys
+    back.
+    """
 
     client_id: str
     symbol: str
+    side: Side
     quantity: Decimal
     stop_price: Decimal
 
 
 @dataclass(frozen=True)
 class TakeProfit:
-    """Waits on Binance, and sells at this price or better."""
+    """Waits on Binance, and trades at this price or better."""
 
     client_id: str
     symbol: str
+    side: Side
     quantity: Decimal
     price: Decimal
 

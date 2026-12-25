@@ -113,7 +113,7 @@ export function StrategyForm({
         defaultValue={strategy?.budget ?? ""}
         problem={problems.budget}
         className="max-w-64"
-        hint="The most that its open buys may cost together. A sale frees the cost again. Without one, only your limits count."
+        hint="The most that its open longs and shorts may be worth together, counted when each one opens. Closing one frees its part again. Without a budget, only your limits count."
       />
       <OwnLimits limits={strategy?.risk_limits ?? {}} problems={problems} />
       {needsCode ? <CodeField autoFocus /> : null}

@@ -14,7 +14,7 @@ import { live } from "../../api/live";
 import { type Strategy, strategiesQuery } from "../../api/strategies";
 import { useChange } from "../../api/useChange";
 import { formatDuration, formatExactly, formatMoment } from "../../lib/dates";
-import { formatMoney } from "../../lib/money";
+import { formatMoney, isZero } from "../../lib/money";
 import { Page, Pane } from "../../shell/Frame";
 import { Change } from "../../ui/Amount";
 import { Button } from "../../ui/Button";
@@ -26,7 +26,7 @@ import { To } from "../NothingYet";
 import { OnOff } from "../strategies/switches";
 import { LastOrders, LastSignals } from "./Last";
 import { WhatHappened } from "./WhatHappened";
-import { every } from "./words";
+import { countOpen, every } from "./words";
 
 export function BotPage() {
   const { data: bot, error } = useSuspenseQuery(live(botQuery));
@@ -79,7 +79,7 @@ function State({ bot, strategies }: { bot: Bot; strategies: Strategy[] }) {
           {bot.loss_limit_hit_at ? (
             <Attention>
               The most that you want to lose in a day was reached on{" "}
-              {formatMoment(bot.loss_limit_hit_at)}. Nothing more is bought until 00:00 UTC.
+              {formatMoment(bot.loss_limit_hit_at)}. Nothing more is opened until 00:00 UTC.
             </Attention>
           ) : null}
           {bot.program_is_running ? null : (
@@ -104,7 +104,7 @@ function explain(bot: Bot): string {
     case "running":
       return `Since ${since}.`;
     case "emergency stop":
-      return `Since ${since}. There are no new orders until you lift it. Stop-losses and take-profits stay on Binance, so what you hold stays protected.`;
+      return `Since ${since}. There are no new orders until you lift it. Stop-losses and take-profits stay on Binance, so open positions stay protected.`;
     default:
       return bot.reason ? `Since ${since}. ${bot.reason}` : "It has never run.";
   }
@@ -145,7 +145,7 @@ function Controls({ bot }: { bot: Bot }) {
       {!isOn && bot.why_not_start ? <WhyNot why={bot.why_not_start} /> : null}
       <Failure error={stop.error ?? emergency.error} />
       <p className="max-w-88 text-small text-muted sm:text-right">
-        After either one, no strategy runs, and what you hold keeps its stop-losses. An emergency
+        After either one, no strategy runs, and open positions keep their stop-losses. An emergency
         stop also has to be lifted before the bot can start again.
       </p>
     </div>
@@ -170,21 +170,27 @@ function WhyNot({ why }: { why: string }) {
 }
 
 function Figures({ bot, strategies }: { bot: Bot; strategies: Strategy[] }) {
-  const { money, buys, started_at: startedAt, status } = bot;
+  const { money, open, started_at: startedAt, status } = bot;
   const next = strategies
     .map(({ next_run_at: at }) => at)
     .filter((at) => at !== null)
     .toSorted()[0];
   return (
     <dl className="mt-5 grid grid-cols-2 gap-x-8 gap-y-3 border-t border-rule pt-4 sm:grid-cols-4">
-      <Fact name="Available balance">{money ? formatMoney(money.free) : <Unknown />}</Fact>
       <Fact
-        name="Used for open buys"
-        more={buys.count > 0 ? <OpenBuys count={buys.count} /> : null}
+        name="Available balance"
+        more={
+          money && !isZero(money.for_shorts)
+            ? `${formatMoney(money.for_shorts)} more is kept to buy back shorts`
+            : null
+        }
       >
-        {formatMoney(buys.cost)}
+        {money ? formatMoney(money.free) : <Unknown />}
       </Fact>
-      <Fact name="Result today" more="Since 00:00 UTC, of everything the bot bought, sold or not">
+      <Fact name="Unrealised P&L" more={<OpenNow longs={open.longs} shorts={open.shorts} />}>
+        {open.unrealised === null ? <Unknown /> : <Change value={open.unrealised} />}
+      </Fact>
+      <Fact name="Result today" more="Since 00:00 UTC, of all positions, closed or not">
         {bot.result_today === null ? <Unknown /> : <Change value={bot.result_today} />}
       </Fact>
       <Fact name="Running for">
@@ -198,18 +204,18 @@ function Figures({ bot, strategies }: { bot: Bot; strategies: Strategy[] }) {
         {bot.last_run_at ? formatMoment(bot.last_run_at) : <Unknown meaning="There was none" />}
       </Fact>
       <Fact name="Next run">{next ? formatMoment(next) : <Unknown meaning="There is none" />}</Fact>
-      <Fact name="In coins" more="That your strategies trade">
+      <Fact name="In coins" more="That your strategies trade, with what shorts will buy back">
         {money ? formatMoney(money.exposure) : <Unknown />}
       </Fact>
-      <Fact name="Equity" more="USDT and these coins">
+      <Fact name="Equity" more="All USDT, and the coins that your strategies trade">
         {money ? formatMoney(money.equity) : <Unknown />}
       </Fact>
     </dl>
   );
 }
 
-function OpenBuys({ count }: { count: number }) {
-  return <To page="/positions">{count === 1 ? "1 open buy" : `${count} open buys`}</To>;
+function OpenNow({ longs, shorts }: { longs: number; shorts: number }) {
+  return <To page="/positions">{countOpen(longs, shorts) || "No open positions"}</To>;
 }
 
 function Fact({ name, more, children }: { name: string; more?: ReactNode; children: ReactNode }) {
@@ -240,7 +246,7 @@ const COLUMNS: Column<Strategy>[] = [
     isText: true,
     show: ({ run_every: interval }) => <span className="whitespace-nowrap">{every(interval)}</span>,
   },
-  { name: "Open buys", show: ({ open_buys: count }) => count },
+  { name: "Open", isText: true, show: openOf },
   { name: "Used", show: used },
   { name: "Realised", show: ({ realised }) => <Change value={realised} /> },
   { name: "On", show: (strategy) => <OnOff strategy={strategy} /> },
@@ -271,6 +277,7 @@ function YourStrategies({ strategies }: { strategies: Strategy[] }) {
                 right={<Change value={strategy.realised} />}
               />
               <Line isSmall left={every(strategy.run_every)} right={`${used(strategy)} used`} />
+              <p className="text-small text-muted">Open: {openOf(strategy)}</p>
             </>
           )}
         />
@@ -311,6 +318,11 @@ function Pairs({ of: pairs }: { of: Strategy["pairs"] }) {
       ) : null}
     </>
   );
+}
+
+/** "1 long and 2 shorts" */
+export function openOf({ open_longs: longs, open_shorts: shorts }: Strategy): string {
+  return countOpen(longs, shorts) || "None";
 }
 
 /** "120.00", or "120.00 of 500.00" with a budget. */

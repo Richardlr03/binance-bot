@@ -340,6 +340,21 @@ def test_the_figures_begin_with_the_virtual_funds(
     # Orders from before the history began do not belong to it.
     orders = signed_in.get("/api/orders").json()["rows"]
     assert [(row["side"], row["profit"]) for row in orders] == [("SELL", "198")]
+    # Every coin that it began with has its own line, with its own price.
+    rows = signed_in.get("/api/transactions").json()["rows"]
+    lines = [(row["type"], row["coin"], row["price"], len(row["amounts"])) for row in rows]
+    assert lines[0] == ("sell", "BTC", "100000", 3)
+    assert set(lines[1:]) == {
+        ("starting funds", "BTC", "90000", 1),
+        ("starting funds", "USDT", "1", 1),
+    }
+    of_btc = signed_in.get("/api/transactions", params={"coin": "BTC"}).json()
+    assert [row["type"] for row in of_btc["rows"]] == ["sell", "starting funds"]
+    choices = signed_in.get("/api/transactions/choices").json()
+    assert choices["types"] == [
+        {"type": "starting funds", "count": 2},
+        {"type": "sell", "count": 1},
+    ]
     owner.assert_figures_balance(me)
 
     # After a reset everything begins again.

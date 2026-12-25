@@ -64,8 +64,12 @@ function identity(order: OpenOrder): string {
 
 /** "Buy, stop loss limit", from Binance's "BUY" and "STOP_LOSS_LIMIT". */
 export function kind({ side, type }: Pick<OpenOrder, "side" | "type">): string {
-  const words = type.toLowerCase().replaceAll("_", " ");
-  return `${side.charAt(0)}${side.slice(1).toLowerCase()}, ${words}`;
+  return `${side.charAt(0)}${side.slice(1).toLowerCase()}, ${typeInWords(type)}`;
+}
+
+/** A "limit maker" is a limit order that only waits, such as every take-profit of the bot. */
+export function typeInWords(type: string): string {
+  return type === "LIMIT_MAKER" ? "limit" : type.toLowerCase().replaceAll("_", " ");
 }
 
 interface Prices {

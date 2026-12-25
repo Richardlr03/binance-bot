@@ -367,7 +367,7 @@ def test_trades_in_the_middle_of_a_sync(
     assert trades() == (1, {"BTCUSDT": 1})
     # The list has them already. What they were worth comes with the figures.
     *newest, _, _ = signed_in.get("/api/transactions").json()["rows"]
-    assert {row["symbol"] for row in newest} == {"BTCUSDT", "ETHUSDT"}
+    assert {row["coin"] for row in newest} == {"BTC", "ETH"}
     assert {amount["usdt_value"] for row in newest for amount in row["amounts"]} == {None}
     owner.sync(hours=1)
     assert trades() == (3, {"BTCUSDT": 2, "ETHUSDT": 1})
@@ -441,6 +441,7 @@ def test_one_coin_over_time(signed_in: TestClient, trader: Customer) -> None:
     assert len(rows) == 21
     assert amounts(rows[17], "quantity", "value", "cost") == [0, 0, 0]
     assert amounts(rows[18], "quantity", "price", "value", "cost") == [D("0.3"), 2000, 600, 600]
+    assert {row["in_shorts"] for row in rows} == {"0"}
     assert signed_in.get("/api/analytics/coins/NEVER").json()[0]["quantity"] == "0"
 
 

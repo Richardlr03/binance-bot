@@ -50,7 +50,7 @@ def started(db: Session, now: datetime) -> bool:
 
 
 def stop(db: Session, now: datetime, actor: str, reason: str) -> bool:
-    """Runs no strategy and places no new order. Open buys keep their stop-losses."""
+    """Runs no strategy and places no new order. Open positions keep their stop-losses."""
     state = lock_state(db)
     if state.status not in ("starting", "running"):
         return False

@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
-import { type Run, runsQuery } from "../../api/bot";
+import { runsQuery } from "../../api/bot";
 import {
   changeStrategy,
   deleteStrategy,
@@ -13,15 +13,16 @@ import { useChange } from "../../api/useChange";
 import { formatMoment } from "../../lib/dates";
 import { formatMoney } from "../../lib/money";
 import { Page, Pane } from "../../shell/Frame";
+import { Change } from "../../ui/Amount";
 import { Button } from "../../ui/Button";
 import { Choices } from "../../ui/Choices";
 import { Pick } from "../../ui/Filters";
 import { Attention, Failure } from "../../ui/Notice";
 import { Pages } from "../../ui/Pages";
 import { Row } from "../../ui/Sum";
-import { type Column, Table } from "../../ui/Table";
-import { RunLink, RunOnPhone, Signal, Told } from "../bot/Last";
-import { every, LIMITS, outcomeOfRun } from "../bot/words";
+import { openOf } from "../bot/BotPage";
+import { Signals } from "../bot/Last";
+import { every, LIMITS } from "../bot/words";
 import { UNITS_OF_LIMITS } from "../risk/limits";
 import { Description } from "./NewStrategyPage";
 import { StrategyForm } from "./StrategyForm";
@@ -118,6 +119,17 @@ function Shown({ strategy, file }: { strategy: Strategy; file: StrategyFile | un
         <Row name="Next run">
           {strategy.next_run_at ? formatMoment(strategy.next_run_at) : "None at the moment"}
         </Row>
+        <Row name="Open positions">{openOf(strategy)}</Row>
+        <Row name="Realised so far">
+          <Change value={strategy.realised} />
+          <Link
+            to="/positions"
+            search={{ strategy: strategy.id }}
+            className="block text-small text-muted underline decoration-rule underline-offset-4 hover:decoration-ink"
+          >
+            Its closed positions
+          </Link>
+        </Row>
         <Row name="Pairs">{strategy.pairs.map(({ symbol }) => symbol).join(", ")}</Row>
         {Object.entries(strategy.parameters).map(([name, value]) => (
           <Row key={name} name={labelOf(name, file?.fields)}>
@@ -171,22 +183,9 @@ function Delete({ strategy }: { strategy: Strategy }) {
 
 const KINDS = [
   { value: "all", name: "All runs" },
-  { value: "signals", name: "Buy and sell" },
+  { value: "signals", name: "With a signal" },
   { value: "problems", name: "Failed" },
 ] as const;
-
-const COLUMNS: Column<Run>[] = [
-  {
-    name: "When",
-    show: (run) => (
-      <span className="font-normal">
-        <RunLink run={run.id}>{formatMoment(run.scheduled_at)}</RunLink>
-      </span>
-    ),
-  },
-  { name: "Signal", isText: true, show: (run) => <Signal of={run} /> },
-  { name: "What came of it", isText: true, show: (run) => <Told outcome={outcomeOfRun(run)} /> },
-];
 
 function Runs({ strategy }: { strategy: Strategy }) {
   const search = useSearch({ from: "/signed-in/strategies/$strategy" });
@@ -224,14 +223,7 @@ function Runs({ strategy }: { strategy: Strategy }) {
           ) : null}
         </div>
         <Failure error={error} />
-        {data && data.total > 0 ? (
-          <Table
-            columns={COLUMNS}
-            rows={data.rows}
-            keyOf={({ id }) => id}
-            narrow={(run) => <RunOnPhone run={run} />}
-          />
-        ) : null}
+        {data && data.total > 0 ? <Signals runs={data.rows} ofOneStrategy /> : null}
         {data?.total === 0 ? (
           <p className="text-muted">
             {search.kind || search.symbol ? "No run matches." : "It has not run yet."}

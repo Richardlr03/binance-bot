@@ -1,4 +1,5 @@
-"""What the bot did, and exactly why: its orders, the signals it refused, and every run."""
+"""What the bot did, and exactly why: its orders, the signals it refused, the positions it closed,
+and every run."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -10,22 +11,33 @@ from pydantic import AwareDatetime, BaseModel
 from app.api.amounts import Exact, Rounded
 from app.api.deps import CurrentDatabase, CurrentSettings, require_account, require_sign_in
 from app.engine import history
-from app.engine.history import ClosedPart, Entry, Kind, OrderStory, Outcome, RunKind, Wanted
+from app.engine.history import (
+    ClosedPart,
+    ClosedPosition,
+    Entry,
+    Kind,
+    OrderStory,
+    Outcome,
+    RunKind,
+    SignalStory,
+    Wanted,
+)
 from app.engine.history import RunRow as FoundRun
+from app.engine.history import SignalRow as FoundSignal
 from app.engine.models import (
-    Buy,
     CloseKind,
     EndedBy,
     OrderRecord,
     OrderStatus,
+    Position,
     Protection,
     Purpose,
     RiskDecision,
     Side,
-    SignalKind,
 )
+from app.risk.rules import coin_of
 from app.risk.sizing import Unit
-from app.strategies.interface import Interval
+from app.strategies.interface import Interval, PositionSide, SignalKind
 
 public = APIRouter(prefix="/api")
 private = APIRouter(prefix="/api", dependencies=[Depends(require_sign_in)])
@@ -44,14 +56,18 @@ class OrderShort(BaseModel):
     stop_price: Exact | None
     average_price: Rounded | None
     value: Rounded
-    # Of the buys that it closed.
+    # Of what it closed.
     result: Rounded | None
     finished_at: datetime | None
 
 
 class EntryRow(BaseModel):
+    # Only tells the rows apart.
+    id: str
     at: datetime
     purpose: Purpose
+    # Of the position that it is about. Empty when a strategy wanted to close one that it never had.
+    side: PositionSide | None
     strategy_id: int
     strategy: str
     symbol: str
@@ -69,18 +85,27 @@ class EntryList(BaseModel):
     rows: list[EntryRow]
 
 
+class SignalRow(BaseModel):
+    kind: SignalKind
+    # Of the position that it is about.
+    side: PositionSide | None
+    reason: str
+    # Why your limits did not let it through.
+    refusal: str | None
+    # Without one and without a refusal, the run ended before its turn, or it only wanted to hold.
+    order: OrderShort | None
+
+
 class RunRow(BaseModel):
     id: int
     scheduled_at: datetime
     strategy_id: int
     strategy: str
     symbol: str
-    # Empty when there was no answer. Then `error` says why.
-    signal: SignalKind | None
-    reason: str | None
+    # In the order of the strategy. Empty when there was no answer.
+    signals: list[SignalRow]
+    # Why there was no answer, or why not all of it was carried out.
     error: str | None
-    refusal: str | None
-    order: OrderShort | None
 
 
 class RunList(BaseModel):
@@ -115,7 +140,7 @@ class OrderDetail(OrderShort):
     binance_order_id: str | None
     then_stop_loss: Exact | None
     then_take_profit: Exact | None
-    # Free USDT.
+    # All USDT.
     balance_before: Rounded | None
     balance_after: Rounded | None
     sent_at: datetime
@@ -140,12 +165,17 @@ class DecisionDetail(BaseModel):
     checks: list[CheckRow]
 
 
-class BuyDetail(BaseModel):
+class PositionDetail(BaseModel):
+    id: int
+    side: PositionSide
+    # The run that opened it.
+    opened_by: int | None
     quantity: Exact
     remaining: Exact
-    # What one coin cost, with the fee.
-    price: Rounded
-    cost: Rounded
+    # What one coin was bought or sold for, without the fee.
+    entry_price: Rounded
+    # What it cost with the fee, or what selling it brought after the fee.
+    entry: Rounded
     fees: Rounded
     stop_loss: Exact | None
     take_profit: Exact | None
@@ -159,18 +189,35 @@ class BuyDetail(BaseModel):
 class ClosedDetail(BaseModel):
     kind: CloseKind
     quantity: Exact
-    cost: Rounded
-    proceeds: Rounded
+    # This part of what it was opened for, and what the coins were sold or bought back for.
+    entry: Rounded
+    exit: Rounded
     fee: Rounded
     result: Rounded
     closed_at: datetime
-    # The run that bought it, and the one that sold it, if it was a signal.
-    bought_by: int
-    sold_by: int | None
+    # The run of the signal that closed it, if it was one.
+    closed_by: int | None
+
+
+class SignalDetail(BaseModel):
+    kind: SignalKind
+    side: PositionSide | None
+    reason: str
+    # What it asked for, and what the strategy showed next to it. Numbers are text.
+    request: dict[str, Any] | None
+    indicators: dict[str, Any] | None
+    decision: DecisionDetail | None
+    order: OrderDetail | None
+    # The one that it opened or closed.
+    position: PositionDetail | None
+    # Only of a signal that opened one: the orders that protected or ended it.
+    exits: list[OrderDetail]
+    # How the position that it opened was closed, or what this signal closed.
+    closes: list[ClosedDetail]
 
 
 class RunDetail(BaseModel):
-    """One run, from the signal over every check to what became of it."""
+    """One run, from its signals over every check to what became of them."""
 
     id: int
     strategy_id: int
@@ -182,18 +229,38 @@ class RunDetail(BaseModel):
     symbol: str
     scheduled_at: datetime
     started_at: datetime
-    signal: SignalKind | None
-    reason: str | None
     error: str | None
-    # What the signal asked for, and what the strategy showed and saw. Numbers are text.
-    request: dict[str, Any] | None
-    indicators: dict[str, Any] | None
+    # What the strategy saw. Numbers are text.
     market: dict[str, Any] | None
-    decision: DecisionDetail | None
-    order: OrderDetail | None
-    buy: BuyDetail | None
-    exits: list[OrderDetail]
-    closes: list[ClosedDetail]
+    signals: list[SignalDetail]
+
+
+class ClosedRow(BaseModel):
+    id: int
+    side: PositionSide
+    # The run that opened it.
+    run_id: int
+    strategy_id: int
+    strategy: str
+    symbol: str
+    coin: str
+    opened_at: datetime
+    closed_at: datetime
+    quantity: Exact
+    # What one coin was bought and sold for on average, without the fees.
+    entry_price: Rounded
+    exit_price: Rounded | None
+    # What it cost with the fee, or what selling it brought after the fee.
+    entry: Rounded
+    fees: Rounded
+    result: Rounded
+    ended_by: list[CloseKind]
+
+
+class ClosedList(BaseModel):
+    total: int
+    page_size: int
+    rows: list[ClosedRow]
 
 
 @private.get("/bot/orders")
@@ -216,6 +283,24 @@ def orders(
             total=found.total,
             page_size=history.PAGE_SIZE,
             rows=[entry_row(entry) for entry in found.rows],
+        )
+
+
+@private.get("/bot/positions/closed")
+def closed_positions(
+    settings: CurrentSettings,
+    database: CurrentDatabase,
+    strategy: int | None = None,
+    side: PositionSide | None = None,
+    page: WantedPage = 1,
+) -> ClosedList:
+    with database() as db:
+        account = require_account(db, settings)
+        found = history.closed_positions(db, account.id, strategy, side, page)
+        return ClosedList(
+            total=found.total,
+            page_size=history.PAGE_SIZE,
+            rows=[_closed_row(row) for row in found.rows],
         )
 
 
@@ -257,24 +342,18 @@ def one_run(run_id: int, settings: CurrentSettings, database: CurrentDatabase) -
             symbol=run.symbol,
             scheduled_at=run.scheduled_at,
             started_at=run.started_at,
-            signal=run.signal,
-            reason=run.reason,
             error=run.error,
-            request=run.request,
-            indicators=run.indicators,
             market=run.market,
-            decision=_decision(found.decision) if found.decision else None,
-            order=_order(found.order) if found.order else None,
-            buy=_buy(found.buy) if found.buy else None,
-            exits=[_order(each) for each in found.exits],
-            closes=[_closed(part) for part in found.closes],
+            signals=[_signal(each) for each in found.signals],
         )
 
 
 def entry_row(entry: Entry) -> EntryRow:
     return EntryRow(
+        id=entry.id,
         at=entry.at,
         purpose=entry.purpose,
+        side=entry.side,
         strategy_id=entry.strategy_id,
         strategy=entry.strategy,
         symbol=entry.symbol,
@@ -287,18 +366,40 @@ def entry_row(entry: Entry) -> EntryRow:
 
 
 def run_row(row: FoundRun) -> RunRow:
-    refused = row.decision is not None and not row.decision.approved
     return RunRow(
         id=row.run.id,
         scheduled_at=row.run.scheduled_at,
         strategy_id=row.run.strategy_id,
         strategy=row.strategy,
         symbol=row.run.symbol,
-        signal=row.run.signal,
-        reason=row.run.reason,
+        signals=[_signal_row(each) for each in row.signals],
         error=row.run.error,
+    )
+
+
+def _signal_row(row: FoundSignal) -> SignalRow:
+    refused = row.decision is not None and not row.decision.approved
+    return SignalRow(
+        kind=row.signal.kind,
+        side=row.side,
+        reason=row.signal.reason,
         refusal=row.decision.explanation if row.decision and refused else None,
         order=_short(row.order) if row.order else None,
+    )
+
+
+def _signal(told: SignalStory) -> SignalDetail:
+    return SignalDetail(
+        kind=told.signal.kind,
+        side=told.side,
+        reason=told.signal.reason,
+        request=told.signal.request,
+        indicators=told.signal.indicators,
+        decision=_decision(told.decision) if told.decision else None,
+        order=_order(told.order) if told.order else None,
+        position=_position(told.position, told.opened_by) if told.position else None,
+        exits=[_order(each) for each in told.exits],
+        closes=[_closed(part) for part in told.closes],
     )
 
 
@@ -364,20 +465,23 @@ def _decision(decision: RiskDecision) -> DecisionDetail:
     )
 
 
-def _buy(buy: Buy) -> BuyDetail:
-    return BuyDetail(
-        quantity=buy.quantity,
-        remaining=buy.remaining,
-        price=buy.cost_usdt / buy.quantity,
-        cost=buy.cost_usdt,
-        fees=buy.fees_usdt,
-        stop_loss=buy.stop_loss,
-        take_profit=buy.take_profit,
-        protection=buy.protection,
-        protection_note=buy.protection_note,
-        result=buy.realised_pnl,
-        opened_at=buy.opened_at,
-        closed_at=buy.closed_at,
+def _position(position: Position, opened_by: int | None) -> PositionDetail:
+    return PositionDetail(
+        id=position.id,
+        side=position.side,
+        opened_by=opened_by,
+        quantity=position.quantity,
+        remaining=position.remaining,
+        entry_price=position.entry_price,
+        entry=position.entry_usdt,
+        fees=position.fees_usdt,
+        stop_loss=position.stop_loss,
+        take_profit=position.take_profit,
+        protection=position.protection,
+        protection_note=position.protection_note,
+        result=position.realised_pnl,
+        opened_at=position.opened_at,
+        closed_at=position.closed_at,
     )
 
 
@@ -386,11 +490,33 @@ def _closed(part: ClosedPart) -> ClosedDetail:
     return ClosedDetail(
         kind=close.kind,
         quantity=close.quantity,
-        cost=close.cost_usdt,
-        proceeds=close.proceeds_usdt,
+        entry=close.entry_usdt,
+        exit=close.exit_usdt,
         fee=close.fee_usdt,
         result=close.realised_pnl,
         closed_at=close.closed_at,
-        bought_by=part.bought_by,
-        sold_by=part.sold_by,
+        closed_by=part.closed_by,
+    )
+
+
+def _closed_row(row: ClosedPosition) -> ClosedRow:
+    position = row.position
+    assert position.closed_at is not None  # noqa: S101
+    return ClosedRow(
+        id=position.id,
+        side=position.side,
+        run_id=row.run_id,
+        strategy_id=position.strategy_id,
+        strategy=row.strategy,
+        symbol=position.symbol,
+        coin=coin_of(position.symbol),
+        opened_at=position.opened_at,
+        closed_at=position.closed_at,
+        quantity=position.quantity,
+        entry_price=position.entry_price,
+        exit_price=row.exit_price,
+        entry=position.entry_usdt,
+        fees=position.fees_usdt,
+        result=position.realised_pnl,
+        ended_by=row.ended_by,
     )

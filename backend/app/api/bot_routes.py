@@ -1,5 +1,6 @@
 """The bot as it is now: whether it trades, what it holds, and what happened last."""
 
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -25,9 +26,11 @@ from app.core.models import AuditEntry
 from app.core.programs import is_running
 from app.engine import history, report, state
 from app.engine.models import BotStatus, Protection
+from app.engine.report import PositionNow
 from app.engine.state import ENGINE
 from app.portfolio.connection import current_account
 from app.risk.rules import coin_of
+from app.strategies.interface import PositionSide
 
 public = APIRouter(prefix="/api")
 private = APIRouter(prefix="/api", dependencies=[Depends(require_sign_in)])
@@ -47,18 +50,19 @@ class Money(BaseModel):
 
     # When these are from.
     at: datetime
-    # USDT that can be spent.
+    # USDT for new positions, and what is kept for buying back the open shorts.
     free: Exact
+    for_shorts: Rounded
     equity: Rounded
-    # In coins, with what open orders may still buy.
+    # In coins, with what open orders may still buy, and with what open shorts will buy back.
     exposure: Rounded
 
 
-class OpenBuys(BaseModel):
-    count: int
-    cost: Rounded
-    # Empty while the engine has not looked at your account yet.
-    value: Rounded | None
+class OpenNow(BaseModel):
+    longs: int
+    shorts: int
+    # What closing all of them would bring. Empty while the engine has not looked at your account.
+    unrealised: Rounded | None
 
 
 class Bot(BaseModel):
@@ -77,8 +81,8 @@ class Bot(BaseModel):
     why_not_start: str | None
     last_run_at: datetime | None
     money: Money | None
-    buys: OpenBuys
-    # Of the buys of all strategies since 00:00 UTC, sold or not.
+    open: OpenNow
+    # Of the positions of all strategies since 00:00 UTC, closed or not.
     result_today: Rounded | None
     # Set when the most that you want to lose in a day was reached.
     loss_limit_hit_at: datetime | None
@@ -108,13 +112,17 @@ class HeldCoin(BaseModel):
     owned: Exact
     price: Exact
     value: Rounded
-    # By strategies. The rest is yours.
-    bought: Exact
-    not_bought: Exact
+    # Bought by the open longs. The rest is yours.
+    in_longs: Exact
+    yours: Exact
+    # Sold by the open shorts, which will buy them back. They are not in the quantity above.
+    in_shorts: Exact
 
 
-class OpenBuy(BaseModel):
+class OpenPosition(BaseModel):
     id: int
+    side: PositionSide
+    # The run that opened it.
     run_id: int
     strategy_id: int
     strategy: str
@@ -123,14 +131,15 @@ class OpenBuy(BaseModel):
     opened_at: datetime
     quantity: Exact
     remaining: Exact
-    # What one coin cost, with the fee.
-    paid: Rounded
+    # What one coin was bought or sold for, without the fee.
+    entry_price: Rounded
     price: Exact | None
-    # Of what is left.
-    cost: Rounded
+    # Of what is left: what it cost with the fee, or what selling it brought after the fee.
+    entry: Rounded
+    # And what these coins are worth now.
     value: Rounded | None
     unrealised: Rounded | None
-    # Of what was sold already.
+    # Of what was closed already.
     realised: Rounded
     stop_loss: Exact | None
     take_profit: Exact | None
@@ -141,7 +150,8 @@ class OpenBuy(BaseModel):
 class Positions(BaseModel):
     # When the prices are from.
     at: datetime | None
-    buys: list[OpenBuy]
+    # The newest first.
+    open: list[OpenPosition]
     coins: list[HeldCoin]
 
 
@@ -153,8 +163,7 @@ def bot(settings: CurrentSettings, database: CurrentDatabase, now: Now) -> Bot:
         # Nothing of this exists before Binance was connected for the first time.
         number = account.id if account else 0
         seen = report.last_seen(db, settings.binance_account, current, number)
-        buys = report.open_buys(db, number, seen)
-        values = [buy.value for buy in buys]
+        positions = report.open_positions(db, number, seen)
         today = report.risk_today(db, number, now)
         return Bot(
             status=current.status,
@@ -167,21 +176,32 @@ def bot(settings: CurrentSettings, database: CurrentDatabase, now: Now) -> Bot:
             program_is_running=is_running(db, ENGINE, now),
             why_not_start=report.why_not_start(db, settings.binance_account, now),
             last_run_at=current.last_run_at,
-            money=Money(at=seen.at, free=seen.free, equity=seen.equity, exposure=seen.exposure)
+            money=Money(
+                at=seen.at,
+                free=max(seen.free, Decimal(0)),
+                for_shorts=seen.for_shorts,
+                equity=seen.equity,
+                exposure=seen.exposure,
+            )
             if seen
             else None,
-            buys=OpenBuys(
-                count=len(buys),
-                cost=sum((buy.buy.cost_left for buy in buys), Decimal(0)),
-                value=sum((value for value in values if value is not None), Decimal(0))
-                if None not in values
-                else None,
-            ),
-            result_today=report.result_today(db, number, now, buys),
+            open=_open_now(positions),
+            result_today=report.result_today(db, number, now, positions),
             loss_limit_hit_at=today.limit_hit_at if today else None,
             signals=[run_row(row) for row in history.last_signals(db, number, SHOWN)],
             orders=[entry_row(row) for row in history.executed(db, number, SHOWN)],
         )
+
+
+def _open_now(positions: Sequence[PositionNow]) -> OpenNow:
+    results = [each.unrealised for each in positions]
+    known = [result for result in results if result is not None]
+    longs = sum(each.position.side == "long" for each in positions)
+    return OpenNow(
+        longs=longs,
+        shorts=len(positions) - longs,
+        unrealised=sum(known, Decimal(0)) if len(known) == len(results) else None,
+    )
 
 
 @private.post("/bot/start", status_code=202)
@@ -272,33 +292,12 @@ def positions(settings: CurrentSettings, database: CurrentDatabase) -> Positions
     with one_moment(database) as db:
         account = require_account(db, settings)
         seen = report.last_seen(db, account.kind, state.read_state(db), account.id)
-        coins = [each for each in seen.positions.values() if each.owned > 0] if seen else []
+        coins = (
+            [each for each in seen.pairs.values() if each.owned or each.in_shorts] if seen else []
+        )
         return Positions(
             at=seen.at if seen else None,
-            buys=[
-                OpenBuy(
-                    id=row.buy.id,
-                    run_id=row.run_id,
-                    strategy_id=row.buy.strategy_id,
-                    strategy=row.strategy,
-                    symbol=row.buy.symbol,
-                    coin=coin_of(row.buy.symbol),
-                    opened_at=row.buy.opened_at,
-                    quantity=row.buy.quantity,
-                    remaining=row.buy.remaining,
-                    paid=row.buy.cost_usdt / row.buy.quantity,
-                    price=row.price,
-                    cost=row.buy.cost_left,
-                    value=row.value,
-                    unrealised=row.unrealised,
-                    realised=row.buy.realised_pnl,
-                    stop_loss=row.buy.stop_loss,
-                    take_profit=row.buy.take_profit,
-                    protection=row.buy.protection,
-                    protection_note=row.buy.protection_note,
-                )
-                for row in report.open_buys(db, account.id, seen)
-            ],
+            open=[_open_position(row) for row in report.open_positions(db, account.id, seen)],
             coins=[
                 HeldCoin(
                     symbol=each.symbol,
@@ -306,9 +305,36 @@ def positions(settings: CurrentSettings, database: CurrentDatabase) -> Positions
                     owned=each.owned,
                     price=each.price,
                     value=each.value,
-                    bought=each.bought,
-                    not_bought=max(each.not_bought, Decimal(0)),
+                    in_longs=each.in_longs,
+                    yours=max(each.yours, Decimal(0)),
+                    in_shorts=each.in_shorts,
                 )
-                for each in sorted(coins, key=lambda each: -each.value)
+                for each in sorted(coins, key=lambda each: -each.used)
             ],
         )
+
+
+def _open_position(row: PositionNow) -> OpenPosition:
+    position = row.position
+    return OpenPosition(
+        id=position.id,
+        side=position.side,
+        run_id=row.run_id,
+        strategy_id=position.strategy_id,
+        strategy=row.strategy,
+        symbol=position.symbol,
+        coin=coin_of(position.symbol),
+        opened_at=position.opened_at,
+        quantity=position.quantity,
+        remaining=position.remaining,
+        entry_price=position.entry_price,
+        price=row.price,
+        entry=position.entry_left,
+        value=row.value,
+        unrealised=row.unrealised,
+        realised=position.realised_pnl,
+        stop_loss=position.stop_loss,
+        take_profit=position.take_profit,
+        protection=position.protection,
+        protection_note=position.protection_note,
+    )

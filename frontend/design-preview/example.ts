@@ -83,6 +83,8 @@ function makeHoldings(today: DaySummary): Holding[] {
       cost: value.minus(unrealised).toFixed(8),
       unrealised: unrealised.toFixed(8),
       share: String(coin.weight),
+      in_shorts: "0",
+      shorts_entry: "0",
     };
   });
 }

@@ -42,7 +42,8 @@ type Role = Literal["received", "given", "fee", "moved", "paid in", "paid out"]
 # trade, or it comes from Binance's price at that minute.
 type PriceSource = Literal["usdt", "trade", "price"]
 # Why coins left. The gain on a withdrawal is kept apart, because it is not a trading profit.
-type DisposalKind = Literal["sale", "fee", "reward", "withdrawal", "withdrawal fee"]
+# "short" is a coin that was bought back to close a short.
+type DisposalKind = Literal["sale", "short", "fee", "reward", "withdrawal", "withdrawal fee"]
 type FigureGapKind = Literal["missing coins", "no value", "no price"]
 
 
@@ -495,7 +496,11 @@ class SnapshotAsset(Base):
     # Empty when Binance had no price. The value is 0 then.
     price: Mapped[Decimal | None]
     value: Mapped[Decimal]
+    # Without what open shorts got for the coins that they sold, so it can be less than nothing.
     cost: Mapped[Decimal]
+    # How many coins that is, and how much they got. The shorts will buy these back.
+    in_shorts: Mapped[Decimal]
+    shorts_entry: Mapped[Decimal]
 
 
 class FigureGap(Base):

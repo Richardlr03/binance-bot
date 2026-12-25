@@ -66,7 +66,7 @@ const VIEWS = [
       { name: "Unrealised", value: day.unrealised, kind: "change" },
       { name: "All profit", value: day.profit, kind: "change" },
     ],
-    note: "In USDT since the period began. All profit includes rewards and withdrawals too.",
+    note: "In USDT since the period began. All profit includes interest, airdrops and withdrawals too.",
   },
 ] as const satisfies View[];
 

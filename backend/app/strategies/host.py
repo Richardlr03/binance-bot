@@ -25,7 +25,14 @@ from pydantic import ValidationError
 
 from app.strategies.fields import CannotShow, describe
 from app.strategies.files import Sources, read_folder
-from app.strategies.interface import DataNeeded, Signal, Snapshot, Strategy, StrategyContext
+from app.strategies.interface import (
+    DataNeeded,
+    Signal,
+    Snapshot,
+    Strategy,
+    StrategyContext,
+    in_one_answer,
+)
 from app.strategies.wire import (
     LARGEST_MEMORY,
     LONGEST_REASON,
@@ -119,17 +126,15 @@ class Host:
             params=params,
             memory=memory,
         )
-        signal = strategy().evaluate(context)
-        if not isinstance(signal, Signal):
-            raise Problem("evaluate() must return Signal.hold(...), .buy(...) or .sell(...).")
+        answer = strategy().evaluate(context)
+        try:
+            given = in_one_answer(answer)
+        except ValueError as problem:
+            raise Problem(str(problem)) from None
         packed = pack(memory)
         if len(json.dumps(packed)) > LARGEST_MEMORY:
             raise Problem(f"ctx.memory is larger than {LARGEST_MEMORY} characters.")
-        return {
-            "signal": signals.dump_python(signal, mode="json", exclude={"indicators"})
-            | {"reason": signal.reason[:LONGEST_REASON], "indicators": shown(signal.indicators)},
-            "memory": packed,
-        }
+        return {"signals": [_as_json(signal) for signal in given], "memory": packed}
 
     def _load(self, name: str) -> type[Strategy]:
         if name not in self._loaded:
@@ -162,6 +167,16 @@ class Host:
             if Path(step.filename).parent == self._folder:
                 return f"{text} ({Path(step.filename).name}, line {step.lineno})"
         return text
+
+
+def _as_json(signal: Signal) -> dict[str, Any]:
+    packed: list[dict[str, Any]] = signals.dump_python(
+        (signal,), mode="json", exclude={"__all__": {"indicators"}}
+    )
+    return packed[0] | {
+        "reason": signal.reason[:LONGEST_REASON],
+        "indicators": shown(signal.indicators),
+    }
 
 
 def _describe(strategy: type[Strategy]) -> dict[str, Any]:

@@ -1,9 +1,9 @@
 """The trading engine as a program. It runs next to the web API and the sync program.
 
 It works in rounds, about one every second. Each round begins with what is most urgent: orders
-without a result, then buys without their stop-loss, then the comparison with Binance. Only after
-that come new decisions. What to do next is always read from the database, so a restart changes
-nothing.
+without a result, then positions without their stop-loss, then the comparison with Binance. Only
+after that come new decisions. What to do next is always read from the database, so a restart
+changes nothing.
 """
 
 import logging
@@ -31,7 +31,7 @@ from app.engine.catalog import Catalog, Strategies, due_runs
 from app.engine.daily import strategy_days
 from app.engine.decide import Decider
 from app.engine.market import Market
-from app.engine.models import Evaluation, RiskDecision
+from app.engine.models import Evaluation
 from app.execution.demo_orders import DemoOrders
 from app.execution.protection import Protector
 from app.execution.reconcile import Checked, Reconciler
@@ -278,7 +278,7 @@ class TradingEngine:
                 # Your account is different now, so it is looked at again below.
                 self._checked = None
             desk.protector.place_missing()
-        desk.protector.sell_refused(self._checked.short if self._checked else ())
+        desk.protector.close_refused(self._checked.missing if self._checked else ())
         if self._must_check(desk):
             self._check(desk)
         with self._database() as db:
@@ -392,10 +392,9 @@ class TradingEngine:
                 return
 
     def _end_interrupted_runs(self) -> None:
-        """Runs that a crash or a restart cut off. Their orders are followed in any case."""
+        """Runs that a crash or a restart cut off, so that not all of them was decided. The orders
+        that were sent are followed in any case."""
         with self._database.begin() as db:
             for row in db.scalars(select(Evaluation).where(Evaluation.finished_at.is_(None))):
-                decided = select(RiskDecision.id).where(RiskDecision.evaluation_id == row.id)
                 row.finished_at = self._now()
-                if db.scalar(decided) is None:
-                    row.error = "The engine stopped during this run."
+                row.error = "The engine stopped during this run."

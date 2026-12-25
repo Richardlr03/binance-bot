@@ -4,13 +4,14 @@ Runs when the engine starts, around every order, after a problem, and every half
 wait until it has succeeded. Binance is always right: the records are what changes.
 """
 
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import BigInteger, func, select
+from sqlalchemy import BigInteger, Select, func, select
 from sqlalchemy.orm import Session
 
 from app.binance import endpoints
@@ -25,25 +26,43 @@ from app.engine.models import (
     UNFINISHED,
     UNSETTLED,
     BotState,
-    Buy,
     CloseKind,
     DailyRisk,
     Fill,
     OrderRecord,
+    Position,
     StrategyPair,
     StrategyRecord,
 )
 from app.engine.state import ENGINE
-from app.engine.view import OpenOrder, Overview, Pending, View, overview, to_save
+from app.engine.view import (
+    PREFIX,
+    OpenOrder,
+    OpenShort,
+    Overview,
+    Pending,
+    View,
+    overview,
+    to_save,
+)
 from app.execution.booking import Trade, book_fills, close_leftover, close_part
 from app.execution.protection import Protector
-from app.execution.tracker import PREFIX, Tracker, read_trade, with_fee_worth
+from app.execution.tracker import (
+    Tracker,
+    read_balances,
+    read_trade,
+    switch_off,
+    with_fee_worth,
+)
 from app.portfolio.connection import request_sync
 from app.portfolio.models import LedgerEntry, RawRecord, SyncRun, TradingPair, Transaction
-from app.portfolio.records import NotUnderstood, number, positive, spot_balances, text
+from app.portfolio.records import NotUnderstood, number, positive, text
 from app.portfolio.streams import ORDERS
+from app.risk.limits import Limits
 from app.risk.rules import QUOTE, PairRules, coin_of
 from app.risk.settings import current_limits
+from app.risk.sizing import needed_to_buy_back
+from app.strategies.interface import PositionSide
 
 ZERO = Decimal(0)
 # Orders can fill while the engine looks. After this many looks it gives up until a second later.
@@ -68,8 +87,8 @@ class Checked:
     overview: Overview
     pending: Sequence[Pending]
     today: DailyRisk
-    # Pairs with fewer coins than the bot's buys say, until it is clear why. They do not trade.
-    short: frozenset[str]
+    # Pairs with fewer coins than the open longs bought, until it is clear why. They open nothing.
+    missing: frozenset[str]
     # The pair of an order that looks like the bot's, but that this copy did not place.
     stranger: str | None
 
@@ -106,14 +125,16 @@ class Reconciler:
         self._now = now
         # When all open orders were last read, and what they were.
         self._all_orders: tuple[datetime, tuple[OpenOrder, ...]] | None = None
-        # Since when the history is awaited, for every pair that is short of coins.
+        # Since when the history is awaited, for every pair with missing coins.
         self._waiting_since: dict[str, datetime] = {}
+        # So that the log says it once, and not every half minute.
+        self._warned_about_usdt = False
         # The newest record that was searched for orders of another copy.
         self._searched_until = 0
 
     def check(self, symbol: str | None = None) -> Checked:
         """With a pair, the open orders of the others are the ones from a moment ago."""
-        seen_short: Mapping[str, Decimal] = {}
+        seen_missing: Mapping[str, Decimal] = {}
         for _ in range(MOST_LOOKS):
             self._tracker.settle_all()
             view = self._look(symbol)
@@ -121,17 +142,17 @@ class Reconciler:
             symbol = None
             if self._settle_what_ended(view):
                 continue
-            short = self._missing_coins(view)
-            if short != seen_short:
+            missing = self._missing_coins(view)
+            if missing != seen_missing:
                 # Most likely a stop-loss is being carried out right now, so it looks again.
-                seen_short = short
+                seen_missing = missing
                 continue
-            if self._explain(short, view):
-                seen_short = {}
+            if self._explain(missing, view):
+                seen_missing = {}
                 continue
-            if self._protector.place_missing(view, short):
+            if self._protector.place_missing(view, missing):
                 continue
-            return self._save(view, short)
+            return self._save(view, missing)
         raise KeepsChanging("Your account changed all the time while the bot looked at it.")
 
     # --- Looking ---
@@ -139,10 +160,7 @@ class Reconciler:
     def _look(self, symbol: str | None) -> View:
         at = self._now()
         account = self._binance.get(endpoints.ACCOUNT, omitZeroBalances="true")
-        try:
-            balances = spot_balances(account)
-        except (NotUnderstood, AttributeError) as problem:
-            raise UnexpectedAnswer(f"Your balances cannot be read: {problem}.") from None
+        balances = read_balances(account)
         if self._user_id is not None and str(account.get("uid")) != self._user_id:
             raise UnexpectedAnswer("The key belongs to another Binance account.")
         # After the balances. An order that is carried out in between is then missing here, which
@@ -228,9 +246,9 @@ class Reconciler:
     # --- Coins ---
 
     def _missing_coins(self, view: View) -> dict[str, Decimal]:
-        """How many coins the open buys have too many, for every pair."""
+        """How many coins the open longs have too many, for every pair."""
         with self._database() as db:
-            bought = bought_coins(db, self._account_id)
+            bought = coins_of_longs(db, self._account_id)
             # A sale without a result explains why coins are gone.
             unclear = set(
                 db.scalars(
@@ -246,16 +264,16 @@ class Reconciler:
             if symbol not in unclear and (missing := quantity - view.owned(coin_of(symbol))) > 0
         }
 
-    def _explain(self, short: Mapping[str, Decimal], view: View) -> bool:
+    def _explain(self, missing: Mapping[str, Decimal], view: View) -> bool:
         """Finds out in your history what happened to the missing coins, and takes them out.
 
         Returns whether the records changed.
         """
-        for symbol in self._waiting_since.keys() - short.keys():
+        for symbol in self._waiting_since.keys() - missing.keys():
             del self._waiting_since[symbol]
-        ready = [symbol for symbol in short if self._history_is_up_to_date(symbol)]
+        ready = [symbol for symbol in missing if self._history_is_up_to_date(symbol)]
         for symbol in ready:
-            self._take_out(symbol, short[symbol], view)
+            self._take_out(symbol, missing[symbol], view)
             del self._waiting_since[symbol]
         return bool(ready)
 
@@ -290,7 +308,7 @@ class Reconciler:
                 quantity = min(way.quantity, missing)
                 if quantity <= 0:
                     continue
-                self._reduce_buys(db, symbol, quantity, way, price, rules)
+                self._reduce_longs(db, symbol, quantity, way, price, rules)
                 missing -= quantity
                 audit.record(
                     db,
@@ -302,7 +320,7 @@ class Reconciler:
                     details={"pair": symbol, "quantity": f"{quantity:f}", "why": _WHY[way.kind]},
                 )
                 if way.kind == "missing":
-                    _switch_off(db, self._now(), symbol)
+                    switch_off(db, self._now(), symbol, NOT_EXPLAINED.format(coin))
 
     def _with_fee(self, way: WayOut, coin: str) -> WayOut:
         if way.trade is None or not way.trade.fee:
@@ -311,7 +329,7 @@ class Reconciler:
         worth = way.trade.price if asset == coin else self._market.in_usdt(asset)
         return WayOut(way.kind, way.quantity, with_fee_worth(way.trade, worth))
 
-    def _reduce_buys(
+    def _reduce_longs(
         self,
         db: Session,
         symbol: str,
@@ -324,27 +342,25 @@ class Reconciler:
         trade, fill = way.trade, None
         if trade is not None:
             [fill] = book_fills(db, self._account_id, symbol, "sell", [trade])
-        buys = db.scalars(
-            select(Buy)
-            .where(
-                Buy.account_id == self._account_id, Buy.symbol == symbol, Buy.closed_at.is_(None)
-            )
-            .order_by(Buy.id)
+        longs = db.scalars(
+            _open(self._account_id, "long")
+            .where(Position.symbol == symbol)
+            .order_by(Position.id)
             .with_for_update()
         ).all()
         in_orders = _coins_in_orders(db, self._account_id, symbol)
-        for buy in buys:
-            part = min(quantity, buy.remaining - in_orders.get(buy.id, ZERO))
+        for long in longs:
+            part = min(quantity, long.remaining - in_orders.get(long.id, ZERO))
             if part <= 0:
                 continue
             value, fee, at = part * price, ZERO, self._now()
             if trade is not None:
                 value = trade.value * part / trade.quantity
                 fee = trade.fee_usdt * part / trade.quantity
-                at = max(trade.at, buy.opened_at)
-            close_part(db, buy, part, way.kind, value, fee, at, fill)
-            if buy.id not in in_orders:
-                close_leftover(db, buy, rules, price, at)
+                at = max(trade.at, long.opened_at)
+            close_part(db, long, part, way.kind, value, fee, at, fill)
+            if long.id not in in_orders:
+                close_leftover(db, long, rules, price, at)
             quantity -= part
 
     def _ways_out(self, db: Session, symbol: str, since: datetime) -> list[WayOut]:
@@ -384,7 +400,7 @@ class Reconciler:
             sold = -sum((amount for amount, role, *_ in parts if role != "fee"), ZERO)
             payload = parts[0][3]
             if (transaction.symbol, transaction.order_id) in by_bot:
-                # What the bot sold is booked. But a fee can be paid with coins of another buy.
+                # What the bot sold is booked. But a fee can be paid with coins of another long.
                 ways.append(WayOut("fees", -net - max(sold, ZERO)))
             elif net >= 0:
                 continue
@@ -399,26 +415,35 @@ class Reconciler:
 
     # --- Saving ---
 
-    def _save(self, view: View, short: Mapping[str, Decimal]) -> Checked:
+    def _save(self, view: View, missing: Mapping[str, Decimal]) -> Checked:
         stranger = self._find_stranger(view)
         smallest = {symbol: self._market.rules(symbol).smallest_value for symbol in view.pairs}
         with self._database() as db:
-            bought = bought_coins(db, self._account_id)
-            unsettled = unsettled_buys(db, self._account_id)
-        pending = [_as_pending(order, self._market.fee(order.symbol)) for order in unsettled]
-        seen = overview(view, bought, smallest, pending)
+            saved = current_limits(db)
+            longs = coins_of_longs(db, self._account_id)
+            open_shorts = db.scalars(_open(self._account_id, "short")).all()
+            unsettled = unsettled_openings(db, self._account_id)
+        limits = saved.limits if saved else None
+        shorts = [
+            OpenShort(
+                short.symbol,
+                short.remaining,
+                self._to_buy_back(limits, short.symbol, short.remaining, short.stop_loss),
+            )
+            for short in open_shorts
+        ]
+        pending = [self._as_pending(limits, view, order) for order in unsettled]
+        seen = overview(view, longs, shorts, smallest, pending)
         with self._database.begin() as db:
             state = db.scalars(select(BotState).with_for_update()).one()
             since = {
                 symbol: _enough_until(db, self._account_id, symbol, state).isoformat()
-                for symbol in short
+                for symbol in missing
             }
-            state.account = to_save(seen) | {"account_id": self._account_id, "short": since}
+            state.account = to_save(seen) | {"account_id": self._account_id, "missing": since}
             state.checked_at = view.at
-            limits = current_limits(db)
-            today = update_daily_risk(
-                db, self._account_id, view, seen, limits.limits if limits else None
-            )
+            today = update_daily_risk(db, self._account_id, view, seen, limits)
+            self._look_after_shorts(db, view, seen)
             for order in db.scalars(
                 select(OrderRecord).where(
                     OrderRecord.account_id == self._account_id,
@@ -426,8 +451,46 @@ class Reconciler:
                     OrderRecord.balance_after.is_(None),
                 )
             ):
-                order.balance_after = seen.free
-        return Checked(view, seen, pending, today, frozenset(short), stranger)
+                order.balance_after = seen.usdt
+        return Checked(view, seen, pending, today, frozenset(missing), stranger)
+
+    def _to_buy_back(
+        self, limits: Limits | None, symbol: str, coins: Decimal, stop: Decimal | None
+    ) -> Decimal:
+        # Nothing is ever opened without limits, and no short without a stop-loss.
+        assert limits is not None  # noqa: S101
+        assert stop is not None  # noqa: S101
+        rules, fee = self._market.rules(symbol), self._market.fee(symbol)
+        return needed_to_buy_back(limits, rules, coins, stop, fee)
+
+    def _as_pending(self, limits: Limits | None, view: View, order: OrderRecord) -> Pending:
+        coins, symbol = order.requested_quantity, order.symbol
+        price = order.limit_price or ZERO
+        if order.position_side == "long":
+            value = takes = coins * price * (1 + self._market.fee(symbol))
+        else:
+            # It is never sold for less than its limit, but it can be for more.
+            value = coins * max(price, view.prices[symbol].bid)
+            takes = self._to_buy_back(limits, symbol, coins, order.then_stop_loss)
+        return Pending(order.strategy_id, symbol, order.position_side, coins, value, takes)
+
+    def _look_after_shorts(self, db: Session, view: View, seen: Overview) -> None:
+        """The bot keeps enough USDT for them. But you can spend it on Binance yourself."""
+        there = seen.usdt - view.usdt_in_your_orders()
+        if seen.for_shorts > there and not self._warned_about_usdt:
+            audit.record(
+                db,
+                self._now(),
+                actor=ENGINE,
+                category="bot",
+                event="Too little USDT for the open shorts",
+                severity="warning",
+                details={
+                    "needed at their stop-losses": f"{seen.for_shorts:.2f} USDT",
+                    "there": f"{there:.2f} USDT",
+                },
+            )
+        self._warned_about_usdt = seen.for_shorts > there
 
 
 _WHY: Mapping[CloseKind, str] = {
@@ -435,80 +498,74 @@ _WHY: Mapping[CloseKind, str] = {
     "fees": "They went into fees.",
     "missing": "Nothing in your history explains it, so the bot does not trade this pair now.",
 }
+NOT_EXPLAINED = "Some {} of the bot is gone, and nothing in your history explains it."
 
 
 # --- Questions to the records ---
 
 
 def pairs_that_count(db: Session, account_id: int) -> set[str]:
-    """Those that a strategy trades, and those with an open buy."""
+    """Those that a strategy trades, and those with an open position."""
     enabled = (
         select(StrategyPair.symbol)
         .join(StrategyRecord, StrategyRecord.id == StrategyPair.strategy_id)
         .where(StrategyPair.enabled, StrategyRecord.archived_at.is_(None))
     )
-    bought = select(Buy.symbol).where(Buy.account_id == account_id, Buy.closed_at.is_(None))
-    return set(db.scalars(enabled.union(bought)))
-
-
-def bought_coins(db: Session, account_id: int) -> dict[str, Decimal]:
-    """What is left of the open buys of all strategies, for every pair."""
-    rows = db.execute(
-        select(Buy.symbol, func.sum(Buy.remaining))
-        .where(Buy.account_id == account_id, Buy.closed_at.is_(None))
-        .group_by(Buy.symbol)
+    is_open = select(Position.symbol).where(
+        Position.account_id == account_id, Position.closed_at.is_(None)
     )
-    return {symbol: quantity for symbol, quantity in rows}
+    return set(db.scalars(enabled.union(is_open)))
 
 
-def unsettled_buys(db: Session, account_id: int) -> Sequence[OrderRecord]:
-    """Buys that were sent, and that nobody knows the result of yet."""
+def _open(account_id: int, side: PositionSide) -> Select[Position]:
+    return select(Position).where(
+        Position.account_id == account_id, Position.side == side, Position.closed_at.is_(None)
+    )
+
+
+def coins_of_longs(db: Session, account_id: int) -> dict[str, Decimal]:
+    """What is left of the open longs of all strategies, for every pair."""
+    coins: dict[str, Decimal] = defaultdict(Decimal)
+    for long in db.scalars(_open(account_id, "long")):
+        coins[long.symbol] += long.remaining
+    return dict(coins)
+
+
+def unsettled_openings(db: Session, account_id: int) -> Sequence[OrderRecord]:
+    """Orders that open a position, and that nobody knows the result of yet."""
     return db.scalars(
         select(OrderRecord).where(
             OrderRecord.account_id == account_id,
-            OrderRecord.purpose == "buy",
+            OrderRecord.purpose == "open",
             OrderRecord.status.in_(UNSETTLED),
         )
     ).all()
 
 
-def _as_pending(order: OrderRecord, fee: Decimal) -> Pending:
-    cost = order.requested_quantity * (order.limit_price or ZERO) * (1 + fee)
-    return Pending(order.strategy_id, order.symbol, order.requested_quantity, cost)
-
-
 def _coins_in_orders(db: Session, account_id: int, symbol: str) -> dict[int, Decimal]:
-    """How much of each buy waits on Binance in its stop-loss or take-profit."""
+    """How much of each long waits on Binance in its stop-loss or take-profit."""
     orders = db.scalars(
         select(OrderRecord).where(
             OrderRecord.account_id == account_id,
             OrderRecord.symbol == symbol,
-            OrderRecord.buy_id.is_not(None),
+            OrderRecord.side == "sell",
+            OrderRecord.position_id.is_not(None),
             OrderRecord.status.in_(UNFINISHED),
         )
     )
-    return {order.buy_id: order.requested_quantity for order in orders if order.buy_id}
+    return {order.position_id: order.requested_quantity for order in orders if order.position_id}
 
 
 def _enough_until(db: Session, account_id: int, symbol: str, state: BotState) -> datetime:
-    """The last time that all coins of the open buys were there."""
-    oldest = select(func.min(Buy.opened_at)).where(
-        Buy.account_id == account_id, Buy.symbol == symbol, Buy.closed_at.is_(None)
-    )
-    opened_at = db.scalar(oldest) or state.changed_at
+    """The last time that all coins of the open longs were there."""
+    longs = _open(account_id, "long").where(Position.symbol == symbol)
+    opened_at = [long.opened_at for long in db.scalars(longs)]
+    oldest = min(opened_at, default=state.changed_at)
     saved = state.account or {}
     if saved.get("account_id") != account_id:
-        return opened_at
-    known = datetime.fromisoformat(saved["short"].get(symbol) or saved["at"])
-    return max(known, opened_at)
-
-
-def _switch_off(db: Session, now: datetime, symbol: str) -> None:
-    for pair in db.scalars(select(StrategyPair).where(StrategyPair.symbol == symbol)):
-        pair.enabled, pair.changed_at = False, now
-        pair.reason = (
-            f"Some {coin_of(symbol)} of the bot is gone, and nothing in your history explains it."
-        )
+        return oldest
+    known = datetime.fromisoformat(saved["missing"].get(symbol) or saved["at"])
+    return max(known, oldest)
 
 
 def _read_order(row: Mapping[str, Any], coins: Mapping[str, str]) -> OpenOrder:

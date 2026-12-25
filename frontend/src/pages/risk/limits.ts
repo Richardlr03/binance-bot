@@ -14,15 +14,18 @@ export const UNITS_OF_LIMITS: Record<LimitName, string> = {
 
 /** What each limit does. */
 export const MEANINGS: Record<LimitName, string> = {
-  allocation_per_trade: "Share of your free USDT that one buy may use.",
-  max_per_coin: "Share of the equity in one coin, including what you hold of it already.",
-  max_exposure: "Share of the equity in all coins together.",
+  allocation_per_trade:
+    "Share of your free USDT that one long may use, and share of your free coins that one short may sell.",
+  max_per_coin:
+    "Share of the equity in one coin, including what you hold of it already. The open shorts of a coin may be worth as much.",
+  max_exposure: "Share of the equity in all coins together. All open shorts may be worth as much.",
   min_cash_reserve: "This much always stays free.",
   max_open_positions:
-    "Different coins at the same time. Several buys of one coin count once. A coin that you hold yourself counts too.",
+    "Different coins at the same time. Several longs and shorts of one coin count once. A coin that you hold yourself counts too.",
   max_daily_loss:
-    "Share of the equity at 00:00 UTC, with what you moved since. Once this much is lost, nothing more is bought on that day.",
-  risk_per_trade: "Share of the equity that a buy may lose when it is sold at its stop-loss.",
+    "Share of the equity at 00:00 UTC, with what you moved since. Once this much is lost, nothing more is opened on that day.",
+  risk_per_trade:
+    "Share of the equity that a long or a short may lose when it closes at its stop-loss.",
   max_slippage: "How much worse than the current price an order may be filled.",
 };
 

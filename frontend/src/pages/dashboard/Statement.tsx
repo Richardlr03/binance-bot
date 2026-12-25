@@ -21,7 +21,7 @@ export function Statement({ day, isToday }: { day: DaySummary | null; isToday: b
           parts={[
             { name: "Realised P&L", value: day?.realised ?? "0" },
             { name: "Unrealised P&L", value: day?.unrealised ?? "0" },
-            { name: "Rewards", value: day?.rewards ?? "0" },
+            { name: "Interest and airdrops", value: day?.rewards ?? "0", isOptional: true },
             {
               name: "Gains on withdrawn coins",
               value: day?.withdrawn_gains ?? "0",

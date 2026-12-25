@@ -1,5 +1,13 @@
 import type { AmountOfCoin, Transaction } from "../../api/transactions";
-import { addAll, directionOf, isZero, subtract } from "../../lib/money";
+import {
+  addAll,
+  directionOf,
+  formatPrice,
+  formatQuantity,
+  formatUsdt,
+  isZero,
+  subtract,
+} from "../../lib/money";
 
 export interface CoinAmount {
   asset: string;
@@ -24,7 +32,7 @@ export function sidesOf({ amounts }: Pick<Transaction, "amounts">) {
         .filter(({ role }) => role === "given")
         .concat(moved.filter((amount) => !isIn(amount))),
     ),
-    fees: addUp(amounts.filter(({ role }) => role === "fee")),
+    fees: feesIn(amounts),
   };
 }
 
@@ -43,21 +51,28 @@ function addUp(amounts: AmountOfCoin[]): CoinAmount[] {
   return [...found.values()].filter(({ amount }) => !isZero(amount));
 }
 
-/** In USDT. Null when nobody knows, and when it only moved within your account. */
-export function worthOf({ amounts }: Pick<Transaction, "amounts">): string | null {
-  return valueIn(amounts, "received") ?? valueIn(amounts, "given");
+/** What the fee was worth in USDT. As long as nobody knows that, the coins that it was paid with. */
+function feesIn(amounts: AmountOfCoin[]): CoinAmount[] {
+  const fees = amounts.filter(({ role }) => role === "fee");
+  const values = fees.map(({ usdt_value: value }) => value).filter((value) => value !== null);
+  if (fees.length === 0 || values.length < fees.length) return addUp(fees);
+  const sum = addAll(values);
+  const amount = directionOf(sum, 8) === "loss" ? subtract("0", sum) : sum;
+  return isZero(amount) ? [] : [{ asset: "USDT", amount, wallet: null }];
 }
 
-export function valueIn(
-  amounts: AmountOfCoin[],
-  role: "received" | "given" | "fee",
-): string | null {
-  const values = amounts
-    .filter((amount) => amount.role === role)
-    .map((amount) => amount.usdt_value);
-  if (values.length === 0) return null;
-  const known = values.filter((value) => value !== null);
-  if (known.length < values.length) return null;
-  const sum = addAll(known);
-  return directionOf(sum, 8) === "loss" ? subtract("0", sum) : sum;
+/** USDT in cents, and every digit of a coin. */
+export function sizeOf({ asset, amount }: CoinAmount): string {
+  return asset === "USDT" ? formatUsdt(amount) : formatQuantity(amount);
+}
+
+interface Priced {
+  price: string | null;
+  price_in: string | null;
+}
+
+/** Everything here is in USDT. So only another kind of money is named. */
+export function priceOf({ price, price_in: money }: Priced): string | null {
+  if (price === null) return null;
+  return money === null || money === "USDT" ? formatPrice(price) : `${formatPrice(price)} ${money}`;
 }

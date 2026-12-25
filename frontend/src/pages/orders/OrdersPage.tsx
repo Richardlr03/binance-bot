@@ -14,7 +14,7 @@ import { Pages } from "../../ui/Pages";
 import { Unknown } from "../../ui/Sum";
 import { type Column, Line, Table } from "../../ui/Table";
 import { Result, RunLink, Told } from "../bot/Last";
-import { filled, outcomeOfEntry, PURPOSES } from "../bot/words";
+import { filled, nameOfOrder, outcomeOfEntry } from "../bot/words";
 import { NothingYet } from "../NothingYet";
 import { countOf } from "../transactions/TransactionsPage";
 import {
@@ -60,7 +60,7 @@ export function OrdersPage() {
               <div className="flex flex-wrap items-baseline justify-between gap-x-6 pb-2">
                 <p>
                   {data.total === 0 && !hasFilters
-                    ? "The bot has not wanted to buy or sell anything yet."
+                    ? "The bot has not wanted to open or close anything yet."
                     : countOf(data.total, "order", hasFilters && !isPlaceholderData)}
                 </p>
                 {hasFilters ? (
@@ -73,7 +73,7 @@ export function OrdersPage() {
                 <Table
                   columns={COLUMNS}
                   rows={data.rows}
-                  keyOf={({ run_id: run, purpose, at }) => `${run} ${purpose} ${at}`}
+                  keyOf={({ id }) => id}
                   wideFrom="xl"
                   narrow={(entry) => <OnPhone entry={entry} />}
                 />
@@ -186,10 +186,11 @@ const COLUMNS: Column<Entry>[] = [
   { name: "Result", show: ({ order }) => <Result value={order?.result ?? null} /> },
 ];
 
-function What({ of: { purpose, symbol, strategy, reason } }: { of: Entry }) {
+function What({ of: entry }: { of: Entry }) {
+  const { symbol, strategy, reason } = entry;
   return (
     <>
-      {PURPOSES[purpose]} <span className="font-medium">{symbol}</span>
+      {nameOfOrder(entry)} <span className="font-medium">{symbol}</span>
       <span className="block max-w-prose text-small text-muted">
         {strategy}
         {reason ? `: ${reason}` : ""}

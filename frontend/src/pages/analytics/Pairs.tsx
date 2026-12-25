@@ -11,7 +11,7 @@ const OTHERS: Record<Exclude<PairResult["source"], "pair">, string> = {
   convert: "Converts",
   "other exchange": "Other exchanges",
   fees: "Coins paid as fees",
-  rewards: "Rewards taken back",
+  rewards: "Interest taken back",
 };
 
 const COLUMNS: Column<PairResult>[] = [

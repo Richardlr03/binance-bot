@@ -35,7 +35,7 @@ it("goes from the money put in to the portfolio value", () => {
     "Net invested 1,000.00",
     "Realised P&L +70.00",
     "Unrealised P&L +25.00",
-    "Rewards +5.00",
+    "Interest and airdrops +5.00",
     "Portfolio value 1,100.00",
     "Trades 1,234",
     "Fees paid 1.50",
@@ -52,6 +52,12 @@ it("does not mind that the server rounds every amount", () => {
   expect(rounded.join()).not.toContain("Not explained");
   expect(rounded).toContain("Portfolio value 1,100.00");
   expect(rounded).toContain("Unrealised P&L +25.00");
+});
+
+it("says nothing about interest and airdrops when there were none", () => {
+  const without = lines({ ...DAY, portfolio_value: "1095.00", rewards: "0" });
+  expect(without.join()).not.toContain("Interest");
+  expect(without.join()).not.toContain("Not explained");
 });
 
 it("shows withdrawals only when there were any", () => {

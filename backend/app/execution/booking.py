@@ -1,4 +1,4 @@
-"""Turns the trades of an order into buys and their results.
+"""Turns the trades of an order into positions and their results.
 
 Works on the records only, inside one transaction with the new status of the order. So an order is
 either booked completely or not at all, and never twice: every trade has one row, by its number.
@@ -11,7 +11,8 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
-from app.engine.models import Buy, BuyClose, CloseKind, Fill, OrderRecord, Side
+from app.engine.models import CloseKind, Fill, OrderRecord, Position, PositionClose, Side, gain
+from app.portfolio import figures
 from app.risk.rules import PairRules
 
 ZERO = Decimal(0)
@@ -66,29 +67,37 @@ def book_fills(
     db.add_all(fills)
     # A trade that is there already stops the whole transaction here.
     db.flush()
+    # Your history may have these trades already, without knowing of any position.
+    figures.outdate(db, account_id)
     return fills
 
 
-def open_buy(db: Session, order: OrderRecord, fills: Sequence[Fill], rules: PairRules) -> Buy:
-    """What arrived, and what it cost with its fee."""
-    in_coins = [fill for fill in fills if fill.fee_asset == rules.coin]
-    paid_apart = [fill for fill in fills if fill.fee_asset != rules.coin]
-    quantity = sum((fill.quantity for fill in fills), ZERO)
-    quantity -= sum((fill.fee for fill in in_coins), ZERO)
-    # A fee that was taken from the coins is in this already: there are fewer coins for it.
-    cost = sum((fill.value_usdt for fill in fills), ZERO)
-    cost += sum((fill.fee_usdt for fill in paid_apart), ZERO)
+def open_position(
+    db: Session, order: OrderRecord, fills: Sequence[Fill], rules: PairRules
+) -> Position:
+    """A long is what arrived, and what it cost. A short is what was sold, and what it brought."""
+    traded = sum((fill.quantity for fill in fills), ZERO)
+    value = sum((fill.value_usdt for fill in fills), ZERO)
+    fees = sum((fill.fee_usdt for fill in fills), ZERO)
+    if order.position_side == "long":
+        arrived = [_arrived(fill, rules) for fill in fills]
+        quantity = sum((coins for coins, _ in arrived), ZERO)
+        entry = sum((cost for _, cost in arrived), ZERO)
+    else:
+        quantity, entry = traded, value - fees
     has_exits = order.then_stop_loss is not None or order.then_take_profit is not None
-    buy = Buy(
+    position = Position(
         account_id=order.account_id,
         strategy_id=order.strategy_id,
         symbol=order.symbol,
+        side=order.position_side,
         order_id=order.id,
         quantity=quantity,
         remaining=quantity,
-        cost_usdt=cost,
-        cost_left=cost,
-        fees_usdt=sum((fill.fee_usdt for fill in fills), ZERO),
+        entry_price=exact(value / traded),
+        entry_usdt=entry,
+        entry_left=entry,
+        fees_usdt=fees,
         realised_pnl=ZERO,
         stop_loss=order.then_stop_loss,
         take_profit=order.then_take_profit,
@@ -96,81 +105,104 @@ def open_buy(db: Session, order: OrderRecord, fills: Sequence[Fill], rules: Pair
         refusals=0,
         opened_at=max(fill.occurred_at for fill in fills),
     )
-    db.add(buy)
+    db.add(position)
     db.flush()
-    close_leftover(db, buy, rules, fills[-1].price, buy.opened_at)
-    return buy
+    close_leftover(db, position, rules, fills[-1].price, position.opened_at)
+    return position
 
 
-def close_buys(
+def close_position(
     db: Session, order: OrderRecord, fills: Sequence[Fill], kind: CloseKind, rules: PairRules
 ) -> Decimal:
-    """Hands out what was sold to the buys that the order was for. Returns their result.
+    """Books what was sold or bought back to the position of the order. Returns its result.
 
-    What is left after that came from coins that no strategy bought.
+    A short is bought back with a few coins too many, for the fee and because Binance only takes
+    round numbers. Those that are not needed are yours, with their share of what they cost.
     """
-    plan = [(part["buy"], Decimal(part["quantity"])) for part in order.closes]
-    buys = {number: db.get_one(Buy, number, with_for_update=True) for number, _ in plan}
+    position = db.get_one(Position, order.position_id, with_for_update=True)
     result = ZERO
     for fill in fills:
-        left, value, fee = fill.quantity, fill.value_usdt, fill.fee_usdt
-        for position, (number, planned) in enumerate(plan):
-            buy = buys[number]
-            quantity = min(left, planned, buy.remaining)
-            if quantity <= 0:
-                continue
-            all_of_it = quantity == left
-            part_value = value if all_of_it else exact(value * quantity / left)
-            part_fee = fee if all_of_it else exact(fee * quantity / left)
-            result += close_part(
-                db, buy, quantity, kind, part_value, part_fee, fill.occurred_at, fill
-            )
-            left, value, fee = left - quantity, value - part_value, fee - part_fee
-            plan[position] = (number, planned - quantity)
-    for buy in buys.values():
-        close_leftover(db, buy, rules, fills[-1].price, fills[-1].occurred_at)
+        if position.side == "long":
+            coins, value, fee = fill.quantity, fill.value_usdt, fill.fee_usdt
+        else:
+            coins, paid = _arrived(fill, rules)
+            # Without the fee, whether it was paid in coins or apart.
+            value = exact(fill.value_usdt * coins / fill.quantity)
+            fee = paid - value
+        part = min(coins, position.remaining)
+        if part <= 0:
+            continue
+        if part < coins:
+            value, fee = value * part / coins, fee * part / coins
+        result += close_part(db, position, part, kind, value, fee, fill.occurred_at, fill)
+    close_leftover(db, position, rules, fills[-1].price, fills[-1].occurred_at)
     return result
 
 
 def close_part(
     db: Session,
-    buy: Buy,
+    position: Position,
     quantity: Decimal,
     kind: CloseKind,
-    proceeds: Decimal,
+    value: Decimal,
     fee: Decimal,
     at: datetime,
     fill: Fill | None = None,
 ) -> Decimal:
-    """The cost is shared out by quantity. The last part gets the rest, so nothing is lost."""
-    everything = quantity == buy.remaining
-    cost = buy.cost_left if everything else exact(buy.cost_left * quantity / buy.remaining)
-    proceeds, fee = exact(proceeds), exact(fee)
-    result = proceeds - fee - cost
+    """`value` is what these coins were sold or bought back for, without the fee.
+
+    What the position was opened for is shared out by quantity. The last part gets the rest, so
+    nothing is lost.
+    """
+    everything = quantity == position.remaining
+    entry = position.entry_left
+    if not everything:
+        entry = exact(entry * quantity / position.remaining)
+    value, fee = exact(value), exact(fee)
+    result = gain(position.side, entry, value) - fee
     db.add(
-        BuyClose(
-            buy_id=buy.id,
+        PositionClose(
+            position_id=position.id,
             fill_id=fill.id if fill is not None else None,
             kind=kind,
             quantity=quantity,
-            cost_usdt=cost,
-            proceeds_usdt=proceeds,
+            entry_usdt=entry,
+            exit_usdt=value,
             fee_usdt=fee,
             realised_pnl=result,
             closed_at=at,
         )
     )
-    buy.remaining -= quantity
-    buy.cost_left -= cost
-    buy.fees_usdt += fee
-    buy.realised_pnl += result
-    if buy.remaining == 0:
-        buy.closed_at = at
+    position.remaining -= quantity
+    position.entry_left -= entry
+    position.fees_usdt += fee
+    position.realised_pnl += result
+    if position.remaining == 0:
+        position.closed_at = at
     db.flush()
     return result
 
 
-def close_leftover(db: Session, buy: Buy, rules: PairRules, price: Decimal, at: datetime) -> None:
-    """Too little to ever be sold. It leaves at its cost, which is neither a gain nor a loss."""
-    if buy.remaining > 0 and not rules.can_sell(buy.remaining, price):
-        close_part(db, buy, buy.remaining, "leftover", buy.cost_left, ZERO, at)
+def close_leftover(
+    db: Session, position: Position, rules: PairRules, price: Decimal, at: datetime
+) -> None:
+    """Too little to ever be traded again. It leaves for what it was opened for, which is neither a
+    gain nor a loss."""
+    if position.remaining == 0:
+        return
+    # A short can buy back one step more than it has to.
+    long = position.side == "long"
+    coins = position.remaining if long else rules.round_up(position.remaining)
+    if not rules.is_enough(coins, price):
+        value = position.entry_left
+        close_part(db, position, position.remaining, "leftover", value, ZERO, at)
+
+
+def _arrived(fill: Fill, rules: PairRules) -> tuple[Decimal, Decimal]:
+    """The coins of a buy, and what they cost with the fee.
+
+    A fee that was taken from the coins is in this already: there are fewer coins for the same.
+    """
+    if fill.fee_asset == rules.coin:
+        return fill.quantity - fill.fee, fill.value_usdt
+    return fill.quantity, fill.value_usdt + fill.fee_usdt

@@ -13,15 +13,17 @@ from sqlalchemy.orm import Session, aliased
 from app.core.models import AuditEntry
 from app.core.programs import is_running
 from app.core.settings import AccountKind
+from app.engine.history import sides_of
 from app.engine.models import (
     BotState,
-    Buy,
-    BuyClose,
     DailyRisk,
     Evaluation,
     OrderEvent,
     OrderRecord,
+    Position,
+    PositionClose,
     RiskDecision,
+    SignalRecord,
     StrategyDay,
     StrategyFile,
     StrategyPair,
@@ -31,10 +33,12 @@ from app.engine.models import (
 from app.engine.state import ENGINE
 from app.engine.view import Overview, from_saved
 from app.portfolio.connection import current_credential
-from app.portfolio.models import Figures, SyncRun
+from app.portfolio.models import Balance, Figures, SyncRun
 from app.portfolio.prices import load_current
 from app.risk.limits import Limits
+from app.risk.rules import QUOTE
 from app.risk.settings import current_limits
+from app.strategies.interface import PositionSide
 
 ZERO = Decimal(0)
 DAY = timedelta(days=1)
@@ -72,13 +76,13 @@ def last_seen(db: Session, kind: AccountKind, state: BotState, account_id: int) 
         for coin, price in load_current(db, kind).items()
         if price.usdt is not None and price.at > seen.at - MAY_BE_OLDER
     }
-    at, positions = seen.at, dict(seen.positions)
-    for symbol, position in seen.positions.items():
-        price = newest.get(position.coin)
+    at, pairs = seen.at, dict(seen.pairs)
+    for symbol, pair in seen.pairs.items():
+        price = newest.get(pair.coin)
         if price is not None and price.usdt is not None:
-            positions[symbol] = replace(position, price=price.usdt)
+            pairs[symbol] = replace(pair, price=price.usdt)
             at = max(at, price.at)
-    return replace(seen, at=at, positions=positions)
+    return replace(seen, at=at, pairs=pairs)
 
 
 def last_change(db: Session) -> str:
@@ -106,20 +110,29 @@ def last_change(db: Session) -> str:
 
 
 @dataclass(frozen=True)
-class PairNow:
+class LastRun:
+    run: Evaluation
+    # In the order of the strategy, each with what kind of position it is about. Empty when there
+    # was no answer.
+    signals: list[tuple[SignalRecord, PositionSide | None]]
+
+
+@dataclass(frozen=True)
+class TradedPair:
     pair: StrategyPair
-    last_run: Evaluation | None
+    last_run: LastRun | None
 
 
 @dataclass(frozen=True)
 class StrategyNow:
     strategy: StrategyRecord
     version: StrategyVersion
-    pairs: list[PairNow]
-    open_buys: int
-    # What the open buys cost. The budget is compared with this.
+    pairs: list[TradedPair]
+    open_longs: int
+    open_shorts: int
+    # What the open positions were worth when they opened. The budget is compared with this.
     used: Decimal
-    # Of everything it has sold so far.
+    # Of everything it has closed so far.
     realised: Decimal
 
 
@@ -136,26 +149,29 @@ def strategies(db: Session, account_id: int | None) -> list[StrategyNow]:
         .order_by(func.lower(StrategyRecord.name))
     ).all()
     pairs = _pairs(db, account_id)
+    is_open = Position.closed_at.is_(None)
     sums = {
-        strategy_id: (count, used, realised)
-        for strategy_id, count, used, realised in db.execute(
+        strategy_id: (longs, shorts, used, realised)
+        for strategy_id, longs, shorts, used, realised in db.execute(
             select(
-                Buy.strategy_id,
-                func.count().filter(Buy.closed_at.is_(None)),
-                func.sum(Buy.cost_left),
-                func.sum(Buy.realised_pnl),
+                Position.strategy_id,
+                func.count().filter(is_open, Position.side == "long"),
+                func.count().filter(is_open, Position.side == "short"),
+                func.sum(Position.entry_left),
+                func.sum(Position.realised_pnl),
             )
-            .where(Buy.account_id == account_id)
-            .group_by(Buy.strategy_id)
+            .where(Position.account_id == account_id)
+            .group_by(Position.strategy_id)
         )
     }
+    nothing = 0, 0, ZERO, ZERO
     return [
-        StrategyNow(strategy, version, pairs[strategy.id], *sums.get(strategy.id, (0, ZERO, ZERO)))
+        StrategyNow(strategy, version, pairs[strategy.id], *sums.get(strategy.id, nothing))
         for strategy, version in rows
     ]
 
 
-def _pairs(db: Session, account_id: int | None) -> Mapping[int, list[PairNow]]:
+def _pairs(db: Session, account_id: int | None) -> Mapping[int, list[TradedPair]]:
     last = (
         select(Evaluation)
         .where(
@@ -168,71 +184,119 @@ def _pairs(db: Session, account_id: int | None) -> Mapping[int, list[PairNow]]:
         .lateral()
     )
     run = aliased(Evaluation, last)
-    found: dict[int, list[PairNow]] = defaultdict(list)
     rows = db.execute(
         select(StrategyPair, run).outerjoin(last, true()).order_by(StrategyPair.symbol)
-    )
+    ).all()
+    numbers = [last_run.id for _, last_run in rows if last_run is not None]
+    given = db.scalars(
+        select(SignalRecord)
+        .where(SignalRecord.evaluation_id.in_(numbers))
+        .order_by(SignalRecord.number)
+    ).all()
+    sides = sides_of(db, given)
+    signals: dict[int, list[tuple[SignalRecord, PositionSide | None]]] = defaultdict(list)
+    for signal in given:
+        signals[signal.evaluation_id].append((signal, sides.get(signal.id)))
+    found: dict[int, list[TradedPair]] = defaultdict(list)
     for pair, last_run in rows:
-        found[pair.strategy_id].append(PairNow(pair, last_run))
+        ran = LastRun(last_run, signals[last_run.id]) if last_run is not None else None
+        found[pair.strategy_id].append(TradedPair(pair, ran))
     return found
 
 
-# --- Open buys ---
+def coins_for_shorts(db: Session, account_id: int) -> dict[str, Decimal]:
+    """The most that shorts can sell in each pair, before you choose it for a strategy.
+
+    These are the coins in your Spot wallet that wait in no order, that no long bought and that you
+    do not protect. Pairs without any are left out. Before every run, the engine asks Binance again.
+    """
+    longs = {
+        symbol: coins
+        for symbol, coins in db.execute(
+            select(Position.symbol, func.sum(Position.remaining))
+            .where(
+                Position.account_id == account_id,
+                Position.side == "long",
+                Position.closed_at.is_(None),
+            )
+            .group_by(Position.symbol)
+        )
+    }
+    saved = current_limits(db)
+    protected = saved.limits.protected if saved else {}
+    most = {}
+    for balance in db.scalars(
+        select(Balance).where(
+            Balance.account_id == account_id, Balance.wallet == "spot", Balance.asset != QUOTE
+        )
+    ):
+        coin, symbol = balance.asset, balance.asset + QUOTE
+        yours = balance.free + balance.locked - longs.get(symbol, ZERO)
+        most[symbol] = min(yours, balance.free) - protected.get(coin, ZERO)
+    return {symbol: coins for symbol, coins in most.items() if coins > 0}
+
+
+# --- Open positions ---
 
 
 @dataclass(frozen=True)
-class BuyNow:
-    buy: Buy
+class PositionNow:
+    position: Position
     strategy: str
-    # The run that it came from.
+    # The run that opened it.
     run_id: int
-    # What one coin would bring now. Empty while the engine has not looked yet.
+    # Of one coin at this moment. Empty while the engine has not looked yet.
     price: Decimal | None
 
     @property
     def value(self) -> Decimal | None:
-        return None if self.price is None else self.buy.remaining * self.price
+        """Of the coins that a long has, or that a short will buy back."""
+        return None if self.price is None else self.position.remaining * self.price
 
     @property
     def unrealised(self) -> Decimal | None:
-        return None if self.value is None else self.value - self.buy.cost_left
+        return None if self.price is None else self.position.unrealised(self.price)
 
 
-def open_buys(db: Session, account_id: int, seen: Overview | None) -> list[BuyNow]:
+def open_positions(db: Session, account_id: int, seen: Overview | None) -> list[PositionNow]:
     """The newest first."""
     rows = db.execute(
-        select(Buy, StrategyRecord.name, RiskDecision.evaluation_id)
-        .join(StrategyRecord, StrategyRecord.id == Buy.strategy_id)
-        .join(OrderRecord, OrderRecord.id == Buy.order_id)
+        select(Position, StrategyRecord.name, SignalRecord.evaluation_id)
+        .join(StrategyRecord, StrategyRecord.id == Position.strategy_id)
+        .join(OrderRecord, OrderRecord.id == Position.order_id)
         .join(RiskDecision, RiskDecision.id == OrderRecord.decision_id)
-        .where(Buy.account_id == account_id, Buy.closed_at.is_(None))
-        .order_by(Buy.id.desc())
+        .join(SignalRecord, SignalRecord.id == RiskDecision.signal_id)
+        .where(Position.account_id == account_id, Position.closed_at.is_(None))
+        .order_by(Position.id.desc())
     )
-    prices = {each.symbol: each.price for each in seen.positions.values()} if seen else {}
-    return [BuyNow(buy, name, run_id, prices.get(buy.symbol)) for buy, name, run_id in rows]
+    prices = {each.symbol: each.price for each in seen.pairs.values()} if seen else {}
+    return [
+        PositionNow(position, name, run_id, prices.get(position.symbol))
+        for position, name, run_id in rows
+    ]
 
 
 # --- Results and limits ---
 
 
 def result_today(
-    db: Session, account_id: int, now: datetime, open_now: Sequence[BuyNow]
+    db: Session, account_id: int, now: datetime, open_now: Sequence[PositionNow]
 ) -> Decimal | None:
-    """What the buys of all strategies won or lost since 00:00 UTC, sold or not.
+    """What the positions of all strategies won or lost since 00:00 UTC, closed or not.
 
     It is unknown while the engine has not looked since then, because only after that it is certain
     what they were worth at 00:00.
     """
     today = now.date()
-    sold = db.scalar(
-        select(func.sum(BuyClose.realised_pnl))
-        .join(Buy, Buy.id == BuyClose.buy_id)
+    closed = db.scalar(
+        select(func.sum(PositionClose.realised_pnl))
+        .join(Position, Position.id == PositionClose.position_id)
         .where(
-            Buy.account_id == account_id,
-            BuyClose.closed_at >= datetime.combine(today, time(), UTC),
+            Position.account_id == account_id,
+            PositionClose.closed_at >= datetime.combine(today, time(), UTC),
         )
     )
-    if sold is None and not open_now:
+    if closed is None and not open_now:
         return ZERO
     unrealised = {
         day: amount
@@ -242,10 +306,10 @@ def result_today(
             .group_by(StrategyDay.day)
         )
     }
-    open_results = [buy.unrealised for buy in open_now if buy.unrealised is not None]
+    open_results = [each.unrealised for each in open_now if each.unrealised is not None]
     if today not in unrealised or len(open_results) < len(open_now):
         return None
-    return (sold or ZERO) + sum(open_results, ZERO) - unrealised.get(today - DAY, ZERO)
+    return (closed or ZERO) + sum(open_results, ZERO) - unrealised.get(today - DAY, ZERO)
 
 
 def risk_today(db: Session, account_id: int, now: datetime) -> DailyRisk | None:

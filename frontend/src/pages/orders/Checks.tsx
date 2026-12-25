@@ -1,13 +1,13 @@
 import { Check as Mark, X } from "lucide-react";
-import type { Check, RunDetail } from "../../api/bot";
+import { useId } from "react";
+import type { Check, Decision } from "../../api/bot";
 import { Pane } from "../../shell/Frame";
 import { type Column, Line, Table } from "../../ui/Table";
 import { amountIn, limitOf } from "./amounts";
 
-type Decision = NonNullable<RunDetail["decision"]>;
-
 /** Every rule that a trade had to follow, also the ones after the first that failed. */
 export function Checks({ decision }: { decision: Decision }) {
+  const id = useId();
   const failed = decision.checks.filter(({ ok }) => !ok).length;
   const columns: Column<Check>[] = [
     { name: "Check", show: (check) => <Rule of={check} decision={decision} /> },
@@ -16,8 +16,8 @@ export function Checks({ decision }: { decision: Decision }) {
     { name: "Passed", show: ({ ok }) => <Passed isOk={ok} /> },
   ];
   return (
-    <Pane aria-labelledby="checks">
-      <h2 id="checks" className="pb-2 font-semibold">
+    <Pane aria-labelledby={id}>
+      <h2 id={id} className="pb-2 font-semibold">
         The checks
       </h2>
       {decision.approved ? <p className="max-w-prose">{decision.explanation}</p> : null}

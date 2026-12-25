@@ -39,21 +39,30 @@ class DemoOrders:
         return self._send("POST", ORDER, _params(order))
 
     def place_both(self, both: Both) -> dict[str, Any]:
-        above, below = both.take_profit, both.stop_loss
+        stop_loss = {
+            "Type": "STOP_LOSS",
+            "StopPrice": _plain(both.stop_loss.stop_price),
+            "ClientOrderId": both.stop_loss.client_id,
+        }
+        take_profit = {
+            "Type": "LIMIT_MAKER",
+            "Price": _plain(both.take_profit.price),
+            "ClientOrderId": both.take_profit.client_id,
+        }
+        # Of the current price. A long sells for more above it, and a short buys back for less
+        # below it.
+        long = both.stop_loss.side == "sell"
+        above, below = (take_profit, stop_loss) if long else (stop_loss, take_profit)
         return self._send(
             "POST",
             BOTH,
             {
-                "symbol": above.symbol,
-                "side": "SELL",
-                "quantity": _plain(above.quantity),
+                "symbol": both.stop_loss.symbol,
+                "side": both.stop_loss.side.upper(),
+                "quantity": _plain(both.stop_loss.quantity),
                 "listClientOrderId": both.client_id,
-                "aboveType": "LIMIT_MAKER",
-                "abovePrice": _plain(above.price),
-                "aboveClientOrderId": above.client_id,
-                "belowType": "STOP_LOSS",
-                "belowStopPrice": _plain(below.stop_price),
-                "belowClientOrderId": below.client_id,
+                **{f"above{name}": value for name, value in above.items()},
+                **{f"below{name}": value for name, value in below.items()},
                 "newOrderRespType": "RESULT",
             },
         )
@@ -90,22 +99,18 @@ class DemoOrders:
 def _params(order: NewOrder) -> dict[str, str | int]:
     params: dict[str, str | int] = {
         "symbol": order.symbol,
+        "side": order.side.upper(),
         "quantity": _plain(order.quantity),
         "newClientOrderId": order.client_id,
         "newOrderRespType": "RESULT",
     }
     match order:
-        case FillNow(side=side, price=price):
-            return params | {
-                "side": side.upper(),
-                "type": "LIMIT",
-                "timeInForce": "IOC",
-                "price": _plain(price),
-            }
+        case FillNow(price=price):
+            return params | {"type": "LIMIT", "timeInForce": "IOC", "price": _plain(price)}
         case StopLoss(stop_price=stop_price):
-            return params | {"side": "SELL", "type": "STOP_LOSS", "stopPrice": _plain(stop_price)}
+            return params | {"type": "STOP_LOSS", "stopPrice": _plain(stop_price)}
         case TakeProfit(price=price):
-            return params | {"side": "SELL", "type": "LIMIT_MAKER", "price": _plain(price)}
+            return params | {"type": "LIMIT_MAKER", "price": _plain(price)}
         case _:
             assert_never(order)
 

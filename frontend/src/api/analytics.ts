@@ -1,6 +1,7 @@
 // How your portfolio and your trading did in a period.
 // Amounts are text, so that nothing is lost on the way. All of them are in USDT unless noted.
 import { queryOptions } from "@tanstack/react-query";
+import type { PositionSide } from "./bot";
 import { request, withParameters } from "./client";
 import type { Missing } from "./dashboard";
 
@@ -112,7 +113,10 @@ export interface CoinDay {
   quantity: string;
   price: string | null;
   value: string;
+  /** Without what open shorts got for the coins that they sold. */
   cost: string;
+  /** How many coins they sold and will buy back. */
+  in_shorts: string;
 }
 
 export interface StrategyDay {
@@ -123,23 +127,29 @@ export interface StrategyDay {
   fees: string;
   opened: number;
   closed: number;
-  value_held: string;
+  value_open: string;
 }
 
-export interface StrategyResult {
-  strategy_id: number;
-  name: string;
-  deleted: boolean;
-  /** The realised part, and the change of what its open buys would bring. */
+export interface PositionResults {
+  /** The realised part, and the change of what closing its open positions would bring. */
   result: string;
   realised: string;
   unrealised: string;
   fees: string;
+  /** Positions. */
   opened: number;
   /** Only days on which it had something open or did something, the oldest first. */
   days: StrategyDay[];
-  /** Of the buys that were closed. */
+  /** Of the positions that were closed. */
   trades: TradeStatistics;
+}
+
+export interface StrategyResult extends PositionResults {
+  strategy_id: number;
+  name: string;
+  deleted: boolean;
+  /** Its longs and its shorts, as far as it had any. Together they are the figures above. */
+  sides: (PositionResults & { side: PositionSide })[];
 }
 
 /** The last day goes on with the prices, so all of this is asked for again once a minute. */

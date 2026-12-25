@@ -1,4 +1,4 @@
-import type { OrderDetail } from "../../api/bot";
+import type { OrderDetail, PositionSide } from "../../api/bot";
 import { formatExactly } from "../../lib/dates";
 import { formatMoney, formatPrice, formatQuantity, isZero } from "../../lib/money";
 import { Change } from "../../ui/Amount";
@@ -12,8 +12,8 @@ type Trade = OrderDetail["trades"][number];
 const ENDED_BY = { bot: "By the bot", you: "By you", Binance: "By Binance" };
 
 /** Everything about one order: what was asked for, each step on its way, and how it was filled. */
-export function OneOrder({ order }: { order: OrderDetail }) {
-  const { text, more, needsYou } = outcomeOfOrder(order, order.purpose);
+export function OneOrder({ order, of: side }: { order: OrderDetail; of: PositionSide | null }) {
+  const { text, more, needsYou } = outcomeOfOrder(order, { purpose: order.purpose, side });
   return (
     <div className="grid gap-x-8 gap-y-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <div>
@@ -22,7 +22,9 @@ export function OneOrder({ order }: { order: OrderDetail }) {
         <dl className="pt-2">
           <Row name="Amount">{filled(order)}</Row>
           {order.stop_price ? (
-            <Row name="Sells at or below">{formatPrice(order.stop_price)}</Row>
+            <Row name={order.side === "buy" ? "Buys at or above" : "Sells at or below"}>
+              {formatPrice(order.stop_price)}
+            </Row>
           ) : null}
           {order.limit_price ? (
             <Row name={order.side === "buy" ? "Highest price" : "Lowest price"}>
@@ -44,10 +46,10 @@ export function OneOrder({ order }: { order: OrderDetail }) {
             </Row>
           )}
           {order.balance_before === null ? null : (
-            <Row name="Free USDT before">{formatMoney(order.balance_before)}</Row>
+            <Row name="Your USDT before">{formatMoney(order.balance_before)}</Row>
           )}
           {order.balance_after === null ? null : (
-            <Row name="Free USDT after">{formatMoney(order.balance_after)}</Row>
+            <Row name="Your USDT after">{formatMoney(order.balance_after)}</Row>
           )}
           {order.ended_by ? <Row name="Ended">{ENDED_BY[order.ended_by]}</Row> : null}
           <Row name="Number on Binance">{order.binance_order_id ?? "None"}</Row>

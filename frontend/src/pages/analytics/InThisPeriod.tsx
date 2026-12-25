@@ -25,7 +25,7 @@ export function InThisPeriod({ data }: { data: Analytics }) {
             { name: "Taken out", value: subtract("0", change.taken_out), isMoved: true },
             { name: "Realised P&L", value: change.realised },
             { name: "Unrealised P&L", value: change.unrealised },
-            { name: "Rewards", value: change.rewards },
+            { name: "Interest and airdrops", value: change.rewards, isOptional: true },
             { name: "Gains on withdrawn coins", value: change.withdrawn_gains, isOptional: true },
             {
               name: "Withdrawal fees",

@@ -4,7 +4,8 @@ import { queryOptions } from "@tanstack/react-query";
 import { request, requestIfThere, withParameters } from "./client";
 
 export type TransactionType =
-  | "trade"
+  | "buy"
+  | "sell"
   | "convert"
   | "dust"
   | "deposit"
@@ -33,16 +34,21 @@ export interface AmountOfCoin {
   usdt_value: string | null;
 }
 
+/** A whole order, also when Binance filled it in many parts. Or anything else that happened. */
 export interface Transaction {
-  id: number;
+  id: string;
   type: TransactionType;
   occurred_at: string;
-  symbol: string | null;
-  order_id: string | null;
+  /** The one that was bought or sold, or that came or went. */
+  coin: string | null;
+  /** Of one coin at that moment, or the average of the order. */
+  price: string | null;
+  /** What the price is in. Almost always USDT. */
+  price_in: string;
   by_hand: boolean;
   note: string | null;
   amounts: AmountOfCoin[];
-  /** Only when it sold a coin, and when it is known what that had cost. */
+  /** When it sold a coin and it is known what that had cost, and when it closed a short. */
   profit: string | null;
 }
 
@@ -51,6 +57,10 @@ export type Side = "BUY" | "SELL";
 
 export interface Order {
   symbol: string;
+  /** Null when Binance does not list the pair any more. */
+  coin: string | null;
+  /** What its prices are in. */
+  price_in: string | null;
   order_id: string;
   side: string;
   type: string;

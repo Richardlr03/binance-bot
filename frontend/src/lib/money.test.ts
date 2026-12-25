@@ -7,6 +7,7 @@ import {
   formatPercent,
   formatPrice,
   formatQuantity,
+  formatUsdt,
   roundToAddUp,
   subtract,
 } from "./money";
@@ -29,6 +30,13 @@ describe("formatMoney", () => {
     expect(formatMoney("5")).toBe("5.00");
     expect(formatMoney("0.001", { signed: true })).toBe("0.00");
   });
+});
+
+it("never shows an amount of USDT as nothing", () => {
+  expect(formatUsdt("0")).toBe("0.00");
+  expect(formatUsdt("2.359754")).toBe("2.36");
+  expect(formatUsdt("0.00966")).toBe("0.01");
+  expect(formatUsdt("0.0012345")).toBe("0.0012");
 });
 
 describe("formatQuantity", () => {

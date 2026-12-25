@@ -116,7 +116,8 @@ test("Demo Trading: connecting, a trade, a reset and disconnecting", async ({ pa
     await expect(line(page, "How it adds up", "Realised P&L")).toHaveText("0.00");
     await page.goto("/transactions");
     const transactions = page.getByRole("region", { name: "Your transactions" });
-    await expect(transactions).toContainText("1 transaction, 0.00 USDT in fees");
+    // One row for each coin.
+    await expect(transactions).toContainText("2 transactions, 0.00 USDT in fees");
     await expect(transactions).toContainText("Starting funds");
     await expect(beginning).toContainText("What you did before is not in this list.");
   });
@@ -133,10 +134,12 @@ test("Demo Trading: connecting, a trade, a reset and disconnecting", async ({ pa
     await page.goto("/");
     await expect(line(page, "How it adds up", "Trades")).toHaveText("1", { timeout: 30_000 });
     await expect(line(page, "How it adds up", "Fees paid")).toHaveText("0.75");
-    await page.goto("/transactions?type=trade");
-    await expect(page.getByRole("region", { name: "Your transactions" })).toContainText(
-      "1 transaction matches, 0.75 USDT in fees",
-    );
+    await page.goto("/transactions?type=buy");
+    const bought = page.getByRole("region", { name: "Your transactions" });
+    await expect(bought).toContainText("1 transaction matches, 0.75 USDT in fees");
+    const purchase = bought.locator("tr, li").filter({ hasText: /Buy ?SOL/, visible: true });
+    await expect(purchase).toHaveCount(1);
+    await expect(purchase).toContainText("0.75 USDT");
     await page.goto("/analytics");
     await expect(page.getByRole("region", { name: "Profit by trading pair" })).toContainText(
       "SOLUSDT",

@@ -1,7 +1,7 @@
 """Lists of what happened: your transactions, and the orders that some of them came from."""
 
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -13,6 +13,7 @@ from sqlalchemy import (
     Numeric,
     Select,
     String,
+    Subquery,
     and_,
     case,
     cast,
@@ -20,26 +21,33 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    true,
     union_all,
 )
 from sqlalchemy.orm import Session, aliased
 
-from app.portfolio.coins import MONEY
+from app.portfolio.coins import MONEY, USDT
 from app.portfolio.models import (
     ExchangeAccount,
     LedgerEntry,
     LotDisposal,
     OpenOrder,
     RawRecord,
+    Role,
     TradingPair,
     Transaction,
     TransactionType,
 )
 from app.portfolio.performance import NOTHING
+from app.portfolio.results import CLOSING, IS_KNOWN
 from app.portfolio.streams import ORDERS
 
 # For questions about a transaction. Adding up its entries is something else, and uses the table.
 _ANY_ENTRY = aliased(LedgerEntry)
+# Each coin that you had when the history began.
+_BEGINNING = aliased(LedgerEntry)
+# What was given for something else. Fees are apart.
+SIDES = ("received", "given")
 # Where Binance's records have a number or an address that you may be looking for.
 _NAMES_OF_NUMBERS = (
     "id",
@@ -57,6 +65,8 @@ _NAMES_OF_NUMBERS = (
     "withdrawOrderId",
 )
 
+# A trade is a purchase or a sale. Everything else has the name of its type.
+type Kind = Literal["buy", "sell"] | TransactionType
 type OrderState = Literal["open", "filled", "not filled"]
 type Side = Literal["BUY", "SELL"]
 
@@ -87,10 +97,32 @@ class Wanted:
 
 
 @dataclass(frozen=True)
+class Part:
+    """An amount of one coin. Everything of the same kind is added up."""
+
+    asset: str
+    # Below zero when it went out.
+    amount: Decimal
+    wallet: str | None
+    role: Role
+    # Empty when nothing says what it was worth, and until the figures were worked out.
+    usdt_value: Decimal | None
+
+
+@dataclass(frozen=True)
 class Happened:
-    transaction: Transaction
-    entries: list[LedgerEntry]
-    # Only when it sold coins, and when it is known what they had cost.
+    id: str
+    kind: Kind
+    occurred_at: datetime
+    # The coin that was bought or sold, or that came or went.
+    coin: str | None
+    # What one of them was worth, in this money. An order that was filled in parts has an average.
+    price: Decimal | None
+    price_in: str
+    by_hand: bool
+    note: str | None
+    parts: list[Part]
+    # When it sold coins, if it is known what they had cost, and when it closed a short.
     profit: Decimal | None
 
 
@@ -109,117 +141,258 @@ def transactions(
     wanted: Wanted,
     page: Page,
     *,
-    kind: TransactionType | None = None,
+    kind: Kind | None = None,
     with_fee: bool = False,
 ) -> Transactions:
     """The newest first."""
-    conditions = _matching(account_id, wanted)
-    if kind is not None:
-        conditions.append(Transaction.type == kind)
-    if with_fee:
-        conditions.append(_has_entry(_ANY_ENTRY.role == "fee"))
-    total = db.scalar(select(func.count()).select_from(Transaction).where(*conditions)) or 0
-    fees, without_value = db.execute(
+    all_rows = _rows(account_id, wanted, kind, with_fee=with_fee)
+    columns = all_rows.c
+    total, fees, without_value = db.execute(
         select(
-            func.coalesce(-func.sum(LedgerEntry.usdt_value), NOTHING),
-            func.count().filter(LedgerEntry.usdt_value.is_(None)),
+            func.count(),
+            func.coalesce(func.sum(columns.fees), NOTHING),
+            func.coalesce(func.sum(columns.fees_without_value), 0),
         )
-        .join(Transaction, Transaction.id == LedgerEntry.transaction_id)
-        .where(LedgerEntry.role == "fee", *conditions)
     ).one()
-    found = db.scalars(
-        select(Transaction)
-        .where(*conditions)
-        .order_by(Transaction.occurred_at.desc(), Transaction.id.desc())
+    found = db.execute(
+        select(all_rows)
+        .order_by(columns.at.desc(), columns.last.desc(), columns.beginning)
         .limit(page.size)
         .offset(page.offset)
     ).all()
-    numbers = [transaction.id for transaction in found]
+    return Transactions(total, fees, int(without_value), _with_parts(db, account_id, found))
+
+
+def _rows(
+    account_id: int, wanted: Wanted, kind: Kind | None, *, with_fee: bool = False
+) -> Subquery:
+    """What the list shows. All trades of an order are one row, because Binance can fill it in many
+    parts. And every coin that you began with has its own.
+    """
+    fees = (
+        select(
+            LedgerEntry.transaction_id.label("paid_for"),
+            (-func.sum(LedgerEntry.usdt_value)).label("value"),
+            func.count().filter(LedgerEntry.usdt_value.is_(None)).label("without_value"),
+        )
+        .where(LedgerEntry.role == "fee")
+        .group_by(LedgerEntry.transaction_id)
+        .subquery()
+    )
+    is_trade = Transaction.type == "trade"
+    is_purchase = _has_entry(
+        _ANY_ENTRY.role == "received", _ANY_ENTRY.asset == TradingPair.base_asset
+    )
+    # A reward that Binance lists twice is shown once.
+    conditions = [Transaction.account_id == account_id, Transaction.duplicate_of.is_(None)]
+    if kind in ("buy", "sell"):
+        conditions += [is_trade, is_purchase if kind == "buy" else ~is_purchase]
+    elif kind is not None:
+        conditions.append(Transaction.type == kind)
+    if wanted.coin is not None:
+        # The list says what a fee was worth, and not in which coin it was paid.
+        conditions.append(_has_entry(_ANY_ENTRY.asset == wanted.coin, _ANY_ENTRY.role != "fee"))
+    each = (
+        select(
+            Transaction.id,
+            Transaction.occurred_at,
+            case(
+                (_BEGINNING.id.is_not(None), func.concat("coin ", _BEGINNING.id)),
+                (
+                    and_(is_trade, Transaction.order_id.is_not(None)),
+                    func.concat(Transaction.symbol, " ", Transaction.order_id),
+                ),
+                else_=func.concat("transaction ", Transaction.id),
+            ).label("row"),
+            case((~is_trade, Transaction.type), (is_purchase, "buy"), else_="sell").label("kind"),
+            Transaction.symbol,
+            _BEGINNING.id.label("beginning"),
+            (_matches(wanted.search) if wanted.search else true()).label("matches"),
+            fees,
+        )
+        .outerjoin(TradingPair, TradingPair.symbol == Transaction.symbol)
+        .outerjoin(
+            _BEGINNING,
+            and_(Transaction.type == "starting funds", _BEGINNING.transaction_id == Transaction.id),
+        )
+        .outerjoin(fees, fees.c.paid_for == Transaction.id)
+        .where(*conditions)
+        .subquery()
+    )
+    # An order belongs to the day on which it ended. When a part of it matches, all of it does.
+    at = func.max(each.c.occurred_at)
+    whole: list[ColumnElement[bool]] = [func.bool_or(each.c.matches)]
+    if with_fee:
+        whole.append(func.count(each.c.paid_for) > 0)
+    if wanted.since is not None:
+        whole.append(at >= wanted.since)
+    if wanted.until is not None:
+        whole.append(at < wanted.until)
+    return (
+        select(
+            each.c.row.label("id"),
+            each.c.kind,
+            each.c.symbol,
+            each.c.beginning,
+            at.label("at"),
+            func.max(each.c.id).label("last"),
+            func.array_agg(each.c.id).label("transactions"),
+            func.sum(each.c.value).label("fees"),
+            func.sum(each.c.without_value).label("fees_without_value"),
+        )
+        .group_by(each.c.row, each.c.kind, each.c.symbol, each.c.beginning)
+        .having(and_(*whole))
+        .subquery()
+    )
+
+
+def _matches(search: str) -> ColumnElement[bool]:
+    numbers = [RawRecord.payload[name].astext == search for name in _NAMES_OF_NUMBERS]
+    return or_(
+        Transaction.symbol.icontains(search, autoescape=True),
+        Transaction.note.icontains(search, autoescape=True),
+        _has_entry(_ANY_ENTRY.asset.istartswith(search, autoescape=True), _ANY_ENTRY.role != "fee"),
+        exists().where(RawRecord.id == Transaction.raw_record_id, or_(*numbers)),
+    )
+
+
+def _has_entry(*conditions: ColumnElement[bool]) -> ColumnElement[bool]:
+    """A coin that you began with only has its own entry."""
+    is_its_own = or_(_BEGINNING.id.is_(None), _ANY_ENTRY.id == _BEGINNING.id)
+    return exists().where(_ANY_ENTRY.transaction_id == Transaction.id, is_its_own, *conditions)
+
+
+def _with_parts(db: Session, account_id: int, found: Sequence[Any]) -> list[Happened]:
+    numbers = [number for row in found for number in row.transactions]
+    records = {
+        each.id: each for each in db.scalars(select(Transaction).where(Transaction.id.in_(numbers)))
+    }
     entries: dict[int, list[LedgerEntry]] = defaultdict(list)
     for entry in db.scalars(
         select(LedgerEntry).where(LedgerEntry.transaction_id.in_(numbers)).order_by(LedgerEntry.id)
     ):
         entries[entry.transaction_id].append(entry)
-    profits = db.execute(
-        select(LotDisposal.transaction_id, _profit())
-        .where(_is_sale(account_id), LotDisposal.transaction_id.in_(numbers))
-        .group_by(LotDisposal.transaction_id)
-    )
-    profit_of: dict[int | None, Decimal | None] = {number: gain for number, gain in profits}
-    return Transactions(
-        total,
-        fees,
-        without_value,
-        [Happened(each, entries[each.id], profit_of.get(each.id)) for each in found],
-    )
-
-
-def _matching(account_id: int, wanted: Wanted) -> list[ColumnElement[bool]]:
-    # A reward that Binance lists twice is shown once.
-    conditions = [Transaction.account_id == account_id, Transaction.duplicate_of.is_(None)]
-    if wanted.since is not None:
-        conditions.append(Transaction.occurred_at >= wanted.since)
-    if wanted.until is not None:
-        conditions.append(Transaction.occurred_at < wanted.until)
-    if wanted.coin is not None:
-        conditions.append(_has_entry(_ANY_ENTRY.asset == wanted.coin))
-    if wanted.search:
-        numbers = [RawRecord.payload[name].astext == wanted.search for name in _NAMES_OF_NUMBERS]
-        has_number = exists().where(RawRecord.id == Transaction.raw_record_id, or_(*numbers))
-        conditions.append(
-            or_(
-                Transaction.symbol.icontains(wanted.search, autoescape=True),
-                Transaction.note.icontains(wanted.search, autoescape=True),
-                _has_entry(_ANY_ENTRY.asset.istartswith(wanted.search, autoescape=True)),
-                has_number,
+    gains: dict[int, Decimal | None] = {
+        number: gain
+        for number, gain in db.execute(
+            select(LotDisposal.transaction_id, _profit())
+            .where(_closes_a_trade(account_id), LotDisposal.transaction_id.in_(numbers))
+            .group_by(LotDisposal.transaction_id)
+        )
+        if number is not None
+    }
+    symbols = {row.symbol for row in found}
+    pairs = {
+        pair.symbol: pair
+        for pair in db.scalars(select(TradingPair).where(TradingPair.symbol.in_(symbols)))
+    }
+    rows = []
+    for row in found:
+        parts = _add_up(
+            entry
+            for number in sorted(row.transactions)
+            for entry in entries[number]
+            if row.beginning in (None, entry.id)
+        )
+        pair = pairs.get(row.symbol) if row.kind in ("buy", "sell") else None
+        coin, price = _of_pair(parts, pair) if pair else _of_coin(parts)
+        profits = [gains[number] for number in row.transactions if number in gains]
+        known = [profit for profit in profits if profit is not None]
+        last = records[row.last]
+        rows.append(
+            Happened(
+                id=row.id,
+                kind=row.kind,
+                occurred_at=row.at,
+                coin=coin,
+                price=price,
+                price_in=pair.quote_asset if pair else USDT,
+                by_hand=last.origin == "manual",
+                note=last.note,
+                parts=parts,
+                profit=sum(known, NOTHING) if known and len(known) == len(profits) else None,
             )
         )
-    return conditions
+    return rows
 
 
-def _has_entry(condition: ColumnElement[bool]) -> ColumnElement[bool]:
-    return exists().where(_ANY_ENTRY.transaction_id == Transaction.id, condition)
+def _add_up(entries: Iterable[LedgerEntry]) -> list[Part]:
+    """One part without a known value makes that of the whole unknown."""
+    found: dict[tuple[str, str, str | None], Part] = {}
+    for entry in entries:
+        key = entry.asset, entry.role, entry.wallet
+        amount, value = entry.amount, entry.usdt_value
+        if (before := found.get(key)) is not None:
+            amount += before.amount
+            value = (
+                None if value is None or before.usdt_value is None else value + before.usdt_value
+            )
+        found[key] = Part(entry.asset, amount, entry.wallet, entry.role, value)
+    return list(found.values())
 
 
-def _is_sale(account_id: int) -> ColumnElement[bool]:
+def _of_pair(parts: Iterable[Part], pair: TradingPair) -> tuple[str, Decimal | None]:
+    """The coin that was bought or sold, and its average price."""
+    amounts = {part.asset: abs(part.amount) for part in parts if part.role in SIDES}
+    coins, money = (amounts.get(asset) for asset in (pair.base_asset, pair.quote_asset))
+    return pair.base_asset, money / coins if coins and money else None
+
+
+def _of_coin(parts: Sequence[Part]) -> tuple[str | None, Decimal | None]:
+    """When one coin became another, it is about the one that is not money. When neither of them is,
+    it is about the one that you got. The price was the one on the market."""
+    sides = [part for part in parts if part.role in SIDES]
+    if not sides:
+        # It only went from one of your wallets to another.
+        return next((part.asset for part in parts if part.role == "moved"), None), None
+    part = min(
+        sides, key=lambda part: (part.asset == USDT, part.asset in MONEY, part.role != "received")
+    )
+    return part.asset, part.usdt_value / part.amount if part.usdt_value is not None else None
+
+
+def _closes_a_trade(account_id: int) -> ColumnElement[bool]:
     return and_(
         LotDisposal.account_id == account_id,
-        LotDisposal.kind == "sale",
+        LotDisposal.kind.in_(CLOSING),
         LotDisposal.asset.not_in(MONEY),
     )
 
 
 def _profit() -> ColumnElement[Decimal | None]:
     """Nothing when a part of the coins came from nowhere, because then it is not known."""
-    is_known = func.bool_and(LotDisposal.lot_number.is_not(None))
-    return case((is_known, func.sum(LotDisposal.realised_pnl)))
+    return case((func.bool_and(IS_KNOWN), func.sum(LotDisposal.realised_pnl)))
 
 
 @dataclass(frozen=True)
 class Choices:
     """What there is to choose from in the filters."""
 
-    types: dict[TransactionType, int]
+    # How many rows the list has of each. The most frequent first.
+    kinds: dict[Kind, int]
     coins: list[str]
 
 
 def choices(db: Session, account_id: int) -> Choices:
-    mine = Transaction.account_id == account_id, Transaction.duplicate_of.is_(None)
+    everything = _rows(account_id, Wanted(), None)
     number = func.count()
-    types = db.execute(
-        select(Transaction.type, number)
-        .where(*mine)
-        .group_by(Transaction.type)
-        .order_by(number.desc(), Transaction.type)
+    kinds = db.execute(
+        select(everything.c.kind, number)
+        .group_by(everything.c.kind)
+        .order_by(number.desc(), everything.c.kind)
     )
     coins = db.scalars(
         select(LedgerEntry.asset)
         .join(Transaction, Transaction.id == LedgerEntry.transaction_id)
-        .where(*mine)
+        .where(
+            Transaction.account_id == account_id,
+            Transaction.duplicate_of.is_(None),
+            LedgerEntry.role != "fee",
+        )
         .distinct()
         .order_by(LedgerEntry.asset)
     )
-    return Choices({kind: count for kind, count in types}, list(coins))
+    return Choices({kind: count for kind, count in kinds}, list(coins))
 
 
 # --- Orders ---
@@ -228,6 +401,10 @@ def choices(db: Session, account_id: int) -> Choices:
 @dataclass(frozen=True)
 class Order:
     symbol: str
+    # The coin that it buys or sells, and what its prices are in. Without them when Binance does not
+    # list the pair any more.
+    coin: str | None
+    price_in: str | None
     order_id: int
     side: str
     type: str
@@ -243,7 +420,7 @@ class Order:
     average_price: Decimal | None
     value: Decimal | None
     fees: Decimal | None
-    # Only for a sale, and when it is known what the coins had cost.
+    # For a sale, if it is known what the coins had cost, and for closing a short.
     profit: Decimal | None
 
 
@@ -375,17 +552,25 @@ def _with_trades(db: Session, account_id: int, found: Sequence[Any]) -> list[Ord
     }
     gains = db.execute(
         select(LotDisposal.symbol, LotDisposal.order_id, _profit())
-        .where(_is_sale(account_id), LotDisposal.order_id.in_(numbers))
+        .where(_closes_a_trade(account_id), LotDisposal.order_id.in_(numbers))
         .group_by(LotDisposal.symbol, LotDisposal.order_id)
     )
     profit_of = {(symbol, number): gain for symbol, number, gain in gains}
+    symbols = {row.symbol for row in found}
+    pairs = {
+        pair.symbol: (pair.base_asset, pair.quote_asset)
+        for pair in db.scalars(select(TradingPair).where(TradingPair.symbol.in_(symbols)))
+    }
     rows = []
     for row in found:
         key = row.symbol, row.order_id
         coins, money, value, fees = traded.get(key, (None, None, None, None))
+        coin, price_in = pairs.get(row.symbol, (None, None))
         rows.append(
             Order(
                 row.symbol,
+                coin,
+                price_in,
                 row.order_id,
                 row.side,
                 row.type,

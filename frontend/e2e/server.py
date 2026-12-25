@@ -23,6 +23,7 @@ import pyotp
 import uvicorn
 from fastapi import FastAPI
 from pydantic import BaseModel, SecretStr
+from sqlalchemy import update
 
 from app.api.main import create_app
 from app.binance import stream
@@ -31,6 +32,7 @@ from app.core.clock import utc_now
 from app.core.db import Database, make_database, make_engine
 from app.core.logs import set_up_logging
 from app.core.migrate import set_up_database
+from app.core.models import Program
 from app.core.sealing import new_private_key, public_key_of
 from app.core.settings import REPO_ROOT, AccountKind, WorkerSettings
 from app.engine.program import TradingEngine
@@ -164,9 +166,15 @@ def add_stand_in(
     numbers = count(2)
     outside = FastAPI()
 
+    def let_pass(time: timedelta) -> None:
+        """The programs were at work all along, so none of them looks as if it had stopped."""
+        clock.ahead += time
+        with database.begin() as db:
+            db.execute(update(Program).values(seen_at=Program.seen_at + time))
+
     @outside.post("/code")
     def next_code() -> str:
-        clock.ahead += timedelta(seconds=30)
+        let_pass(timedelta(seconds=30))
         return pyotp.TOTP(os.environ["E2E_TOTP_SECRET"]).at(clock.now())
 
     @outside.post("/setting", status_code=204)
@@ -187,7 +195,7 @@ def add_stand_in(
         now = clock.now()
         interval = timedelta(minutes=until.minutes)
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        clock.ahead += interval - (now - midnight) % interval
+        let_pass(interval - (now - midnight) % interval)
 
     @outside.post("/price", status_code=204)
     def move_price(new: NewPrice) -> None:

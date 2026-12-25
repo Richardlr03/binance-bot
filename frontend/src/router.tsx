@@ -26,6 +26,7 @@ import { type EntrySearch, readEntries } from "./pages/orders/search";
 import { ProblemPage } from "./pages/ProblemPage";
 import { PortfolioPage } from "./pages/portfolio/PortfolioPage";
 import { PositionsPage } from "./pages/positions/PositionsPage";
+import { type ClosedSearch, readClosed } from "./pages/positions/search";
 import { RiskPage } from "./pages/risk/RiskPage";
 import { SignInPage } from "./pages/SignInPage";
 import { SettingsPage } from "./pages/settings/SettingsPage";
@@ -143,6 +144,17 @@ const strategyRoute = createRoute({
   loader: ({ context }) => context.queryClient.ensureQueryData(strategiesQuery),
   component: StrategyPage,
 });
+const positionsRoute = createRoute({
+  getParentRoute: () => signedIn,
+  path: "/positions",
+  validateSearch: (search): ClosedSearch => readClosed(search),
+  loader: ({ context }) =>
+    Promise.all([
+      context.queryClient.ensureQueryData(positionsQuery),
+      context.queryClient.ensureQueryData(strategiesQuery),
+    ]),
+  component: PositionsPage,
+});
 const ordersRoute = createRoute({
   getParentRoute: () => signedIn,
   path: "/orders",
@@ -173,7 +185,7 @@ const routeTree = root.addChildren([
     page("/strategies", StrategiesPage, [strategiesQuery]),
     newStrategyRoute,
     strategyRoute,
-    page("/positions", PositionsPage, [positionsQuery]),
+    positionsRoute,
     ordersRoute,
     runRoute,
     page("/risk", RiskPage, [riskQuery]),

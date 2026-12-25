@@ -55,8 +55,10 @@ Phase 3, and the pages of the bot since Phase 4.
 - **A thin bar shows how much of a limit is used.** It turns amber when nothing is left.
 - **Amber is for what needs you**, such as an order that Binance rejected or a run that failed. A
   signal that your limits turned down is normal, so it has no colour.
-- **A strategy's results are those of its own buys**, and the pages say so, because the result of your
-  whole account is worked out differently.
+- **A strategy's results are those of its own longs and shorts**, and the pages say so, because your
+  whole account also has coins that no strategy bought.
+- **Long and short are a word and an arrow, without a colour.** Green and red only say whether
+  something gained or lost.
 
 **Example figures** exist only in `frontend/design-preview` and the tests. The normal build leaves
 them out, and `scripts/check_build.py` confirms it.

@@ -3,8 +3,7 @@
 from app.strategies.interface import (
     Candle,
     DataNeeded,
-    Holding,
-    OpenBuy,
+    OpenPosition,
     Price,
     Signal,
     Strategy,
@@ -15,8 +14,7 @@ from app.strategies.interface import (
 __all__ = [
     "Candle",
     "DataNeeded",
-    "Holding",
-    "OpenBuy",
+    "OpenPosition",
     "Price",
     "Signal",
     "Strategy",

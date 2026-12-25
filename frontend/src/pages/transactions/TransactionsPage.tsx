@@ -67,9 +67,7 @@ export function TransactionsPage() {
             onChoose={(list) => change({ show: list === "orders" ? list : undefined })}
           />
           <SearchField
-            label={
-              search.show ? "Search a pair or number" : "Search a coin, note, number or address"
-            }
+            label={search.show ? "Search a pair" : "Search a coin, note or address"}
             value={search.search ?? ""}
             onSearch={(words) => change({ search: words || undefined })}
           />

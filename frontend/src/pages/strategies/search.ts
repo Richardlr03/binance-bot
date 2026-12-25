@@ -1,3 +1,5 @@
+import { pageIn } from "../../lib/address";
+
 /** What the address of a strategy's page says about its runs. */
 export interface RunSearch {
   kind?: "signals" | "problems" | undefined;
@@ -11,6 +13,6 @@ export function readRuns(search: Record<string, unknown>): RunSearch {
   return {
     kind: kind === "signals" || kind === "problems" ? kind : undefined,
     symbol: typeof symbol === "string" && symbol ? symbol : undefined,
-    page: Number.isInteger(page) && Number(page) > 1 ? Number(page) : undefined,
+    page: pageIn(page),
   };
 }

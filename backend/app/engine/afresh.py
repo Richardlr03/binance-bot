@@ -1,7 +1,7 @@
 """For after you reset your virtual funds in Demo Trading, which takes everything of the bot away.
 
-Binance keeps no order and no coin over a reset. So the open buys end here too, at what they cost:
-they are neither a gain nor a loss. Past orders and results stay.
+Binance keeps no order and no coin over a reset. So the open positions end here too, for what they
+were opened for: they are neither a gain nor a loss. Past orders and results stay.
 """
 
 from datetime import datetime
@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session
 from app.core import audit
 from app.engine.models import (
     UNFINISHED,
-    Buy,
     DailyRisk,
     OrderEvent,
     OrderRecord,
+    Position,
     StrategyMemory,
 )
 from app.engine.state import NotNow, lock_state
@@ -47,11 +47,12 @@ def start_again(db: Session, now: datetime, actor: str, account_id: int) -> None
         )
         order.status, order.status_reason, order.ended_by = "cancelled", RESET, "Binance"
         order.finished_at = now
-    buys = db.scalars(
-        select(Buy).where(Buy.account_id == account_id, Buy.closed_at.is_(None))
+    positions = db.scalars(
+        select(Position).where(Position.account_id == account_id, Position.closed_at.is_(None))
     ).all()
-    for buy in buys:
-        close_part(db, buy, buy.remaining, "reset", buy.cost_left, Decimal(0), now)
+    for position in positions:
+        value = position.entry_left
+        close_part(db, position, position.remaining, "reset", value, Decimal(0), now)
     # The day begins once more, with the new funds.
     today = DailyRisk.day == now.date()
     db.execute(delete(DailyRisk).where(DailyRisk.account_id == account_id, today))
@@ -63,5 +64,5 @@ def start_again(db: Session, now: datetime, actor: str, account_id: int) -> None
         actor=actor,
         category="bot",
         event="The bot starts again with nothing open",
-        details={"orders": len(orders), "buys": len(buys)},
+        details={"orders": len(orders), "positions": len(positions)},
     )

@@ -38,6 +38,7 @@ PARTS = {
     "random stories": ["engine_stories"],
     "strategy files": ["strategies"],
     "limits": ["sizing"],
+    "shorts": ["engine_shorts"],
     "the bot's pages": ["bot_api"],
 }
 SLOW = {part: [f"tests/backend/test_{name}.py" for name in names] for part, names in PARTS.items()}

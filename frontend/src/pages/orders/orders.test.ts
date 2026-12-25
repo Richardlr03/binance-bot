@@ -1,7 +1,14 @@
 import { expect, it } from "vitest";
-import type { Check, Close, OrderDetail, RunDetail } from "../../api/bot";
+import type {
+  Check,
+  Close,
+  Decision,
+  OrderDetail,
+  PositionDetail,
+  SignalDetail,
+} from "../../api/bot";
 import { amountIn, limitOf } from "./amounts";
-import { outcomeOf } from "./outcome";
+import { outcomeOf, titleOf } from "./outcome";
 import { isFiltered, readEntries, wantedEntries } from "./search";
 
 const check = (rule: string, unit: Check["unit"], limit: string | null): Check => ({
@@ -20,7 +27,11 @@ it("says on which side of a limit a trade has to stay", () => {
   expect(limitOf(check("Take-profit above the price", "price", "0.51234567"))).toBe(
     "Above 0.512346",
   );
-  expect(limitOf(check("Protected amount", "coins", "0.01"))).toBe("At least 0.01");
+  // For a short it is the other way round.
+  expect(limitOf(check("Stop-loss above the price", "price", "50000"))).toBe("Above 50,000.00");
+  expect(limitOf(check("Take-profit below the price", "price", "50000"))).toBe("Below 50,000.00");
+  expect(limitOf(check("Binance's lowest price", "price", "10000"))).toBe("At least 10,000.00");
+  expect(limitOf(check("Coins for a short", "coins", "0.01"))).toBe("At most 0.01");
   expect(limitOf(check("Maximum open positions", "count", "3.000000000000000000"))).toBe(
     "At most 3",
   );
@@ -60,10 +71,10 @@ it("reads the filters from the address, and ignores what makes no sense", () => 
 });
 
 it("asks for whole days on your own clock", () => {
-  const wanted = wantedEntries({ from: "2026-10-01", to: "2026-10-14", kind: "buy" });
+  const wanted = wantedEntries({ from: "2026-10-01", to: "2026-10-14", kind: "close" });
   expect(wanted.since).toBe(new Date("2026-10-01T00:00").toISOString());
   expect(wanted.until).toBe(new Date("2026-10-15T00:00").toISOString());
-  expect(wanted.kind).toBe("buy");
+  expect(wanted.kind).toBe("close");
 });
 
 it("knows whether anything is left out", () => {
@@ -73,7 +84,7 @@ it("knows whether anything is left out", () => {
 });
 
 const BOUGHT: OrderDetail = {
-  purpose: "buy",
+  purpose: "open",
   side: "buy",
   status: "filled",
   status_reason: null,
@@ -97,12 +108,16 @@ const BOUGHT: OrderDetail = {
   steps: [],
   trades: [],
 };
+const SOLD: OrderDetail = { ...BOUGHT, side: "sell" };
 
-const BUY: NonNullable<RunDetail["buy"]> = {
+const POSITION: PositionDetail = {
+  id: 1,
+  side: "long",
+  opened_by: 7,
   quantity: "0.4995",
   remaining: "0.4995",
-  price: "50050.05",
-  cost: "25000",
+  entry_price: "50000",
+  entry: "25000",
   fees: "25",
   stop_loss: "48000",
   take_profit: null,
@@ -116,84 +131,91 @@ const BUY: NonNullable<RunDetail["buy"]> = {
 const CLOSE: Close = {
   kind: "stop-loss",
   quantity: "0.4995",
-  cost: "25000",
-  proceeds: "23976",
+  entry: "25000",
+  exit: "23976",
   fee: "23.976",
   result: "-1047.976",
   closed_at: "2026-10-14T11:00:00Z",
-  bought_by: 7,
-  sold_by: null,
+  closed_by: null,
 };
 
-const RUN: RunDetail = {
-  id: 7,
-  strategy_id: 1,
-  strategy: "Averages",
-  file: "averages",
-  version: 1,
-  run_every: "1h",
-  parameters: {},
-  symbol: "BTCUSDT",
-  scheduled_at: "2026-10-14T09:00:00Z",
-  started_at: "2026-10-14T09:00:00Z",
-  signal: "buy",
+const YES: Decision = {
+  approved: true,
+  explanation: "Opens a long.",
+  limiting_rule: null,
+  checks: [],
+};
+
+const LONG: SignalDetail = {
+  kind: "open long",
+  side: "long",
   reason: "It crossed",
-  error: null,
   request: null,
   indicators: null,
-  market: null,
-  decision: { approved: true, explanation: "Buys 0.5 BTC.", limiting_rule: null, checks: [] },
+  decision: YES,
   order: BOUGHT,
-  buy: BUY,
+  position: POSITION,
   exits: [],
   closes: [],
 };
+const RUN = { symbol: "BTCUSDT", error: null };
 
-it("tells what came of a buy", () => {
-  expect(outcomeOf(RUN)).toEqual({
+it("says what a run was about", () => {
+  expect(titleOf({ ...RUN, signals: [LONG] })).toBe("Open long BTCUSDT");
+  expect(titleOf({ ...RUN, signals: [LONG, LONG] })).toBe("2 signals, BTCUSDT");
+  expect(titleOf({ ...RUN, signals: [] })).toBe("Failed run, BTCUSDT");
+});
+
+it("tells what came of a long", () => {
+  expect(outcomeOf(LONG, RUN)).toEqual({
     text: "Filled",
     more: "Bought 0.5 BTC for 25,000.00 USDT. It is still open.",
     needsYou: false,
     result: null,
   });
   const partly = { ...BOUGHT, status_reason: "The rest was too dear." };
-  const half = { ...BUY, result: "-500", remaining: "0.2" };
-  const sold = outcomeOf({
-    ...RUN,
-    order: { ...partly, status: "partly filled", executed_quantity: "0.4", value: "20000" },
-    buy: half,
-    closes: [CLOSE],
-  });
-  expect(sold.more).toBe(
+  const half = outcomeOf(
+    {
+      ...LONG,
+      order: { ...partly, status: "partly filled", executed_quantity: "0.4", value: "20000" },
+      position: { ...POSITION, result: "-500", remaining: "0.2" },
+      closes: [CLOSE],
+    },
+    RUN,
+  );
+  expect(half.more).toBe(
     "Bought 0.4 BTC for 20,000.00 USDT. A part of it is still open. The rest was too dear.",
   );
-  expect(sold.result).toBe("-500");
+  expect(half.result).toBe("-500");
 });
 
-it("tells what came of a sale", () => {
-  const order: OrderDetail = { ...BOUGHT, purpose: "sell", side: "sell", result: "120.5" };
-  const told = outcomeOf({ ...RUN, signal: "sell", order, buy: null, closes: [CLOSE] });
-  expect(told.more).toBe("Sold 0.5 BTC for 25,000.00 USDT.");
-  expect(told.result).toBe("120.5");
+it("tells what came of a short", () => {
+  const opened: SignalDetail = {
+    ...LONG,
+    kind: "open short",
+    side: "short",
+    order: SOLD,
+    position: { ...POSITION, side: "short" },
+  };
+  expect(outcomeOf(opened, RUN).more).toBe("Sold 0.5 BTC for 25,000.00 USDT. It is still open.");
+  // What it brought is that of the order, and the position says the rest.
+  const back: OrderDetail = { ...BOUGHT, purpose: "close", result: "120.5" };
+  const closed = outcomeOf({ ...opened, kind: "close", order: back, closes: [CLOSE] }, RUN);
+  expect(closed.more).toBe("Bought back 0.5 BTC for 25,000.00 USDT.");
+  expect(closed.result).toBe("120.5");
 });
 
 it("tells why nothing was traded", () => {
-  const nothing = { ...RUN, order: null, buy: null };
-  const refused = {
-    approved: false,
-    explanation: "Too much BTC.",
-    limiting_rule: null,
-    checks: [],
-  };
-  expect(outcomeOf({ ...nothing, decision: refused })).toEqual({
+  const nothing = { ...LONG, order: null, position: null };
+  const refused = { ...YES, approved: false, explanation: "Too much BTC." };
+  expect(outcomeOf({ ...nothing, decision: refused }, RUN)).toEqual({
     text: "Not allowed by your limits",
     more: "Too much BTC.",
     needsYou: false,
     result: null,
   });
-  expect(outcomeOf({ ...nothing, signal: null, error: "KeyError: 'x'", decision: null }).more).toBe(
-    "KeyError: 'x'",
-  );
+  const stopped = "The engine stopped during this run.";
+  expect(outcomeOf({ ...nothing, decision: null }, { ...RUN, error: stopped }).more).toBe(stopped);
   const rejected: OrderDetail = {
     ...BOUGHT,
     status: "rejected",
@@ -201,7 +223,7 @@ it("tells why nothing was traded", () => {
     executed_quantity: "0",
     value: "0",
   };
-  expect(outcomeOf({ ...nothing, order: rejected })).toEqual({
+  expect(outcomeOf({ ...nothing, order: rejected }, RUN)).toEqual({
     text: "Rejected by Binance",
     more: "No balance.",
     needsYou: true,

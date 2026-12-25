@@ -6,8 +6,14 @@ every day:
 
     value - net invested
         = realised + unrealised + rewards + gains on withdrawn coins - withdrawal fees
+
+Coins that you trade by hand leave in the order in which they came. Those of the bot do not: a trade
+that closes one of its positions counts for that position. While a short is open, your coins count
+as sold but not as given up, so nothing is realised until they are bought back. What the sale
+brought is taken off their cost until then.
 """
 
+from bisect import insort
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -58,16 +64,30 @@ class Amount:
 
 
 @dataclass(frozen=True, slots=True)
-class LedgerEvent:
-    """A transaction, or a difference between your balance and what the records add up to."""
+class PositionTrade:
+    """What a trade did with a position of the bot. A purchase opens a long or closes a short, and
+    a sale does the opposite."""
 
-    type: TransactionType | Literal["difference"]
+    position: int
+    # Otherwise it closed it, at least in part.
+    opened: bool
+    # So many of its coins. Your own sale can close a long too, next to selling other coins.
+    quantity: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerEvent:
+    """A transaction, a difference between your balance and what the records add up to, or the end
+    of a position of the bot."""
+
+    type: TransactionType | Literal["difference", "position closed"]
     occurred_at: datetime
     # In the order of the record. The coin that was bought or sold comes first.
     amounts: tuple[Amount, ...]
     transaction_id: int | None = None
     symbol: str | None = None
     order_id: int | None = None
+    positions: tuple[PositionTrade, ...] = ()
 
 
 @dataclass(slots=True)
@@ -86,12 +106,18 @@ class Lot:
 
 @dataclass(frozen=True, slots=True)
 class Disposal:
-    """Coins that left, from one lot. Without a lot, no record shows where they came from."""
+    """Coins that left, from one lot. Without a lot, no record shows where they came from.
+
+    Of a short, it is the coins that were bought back. Then the proceeds are what selling them had
+    brought.
+    """
 
     kind: DisposalKind
     asset: str
     occurred_at: datetime
     lot: Lot | None
+    # When they came in, or when the short was opened.
+    since: datetime | None
     quantity: Decimal
     proceeds: Decimal
     fee: Decimal
@@ -106,16 +132,20 @@ class Disposal:
 
     @property
     def held(self) -> timedelta | None:
-        return self.occurred_at - self.lot.acquired_at if self.lot else None
+        return self.occurred_at - self.since if self.since else None
 
 
 @dataclass(frozen=True, slots=True)
-class Position:
-    """What you held of one coin at the end of a day."""
+class Holding:
+    """What you had of one coin at the end of a day."""
 
     quantity: Decimal
     price: Decimal | None
+    # Without what open shorts got for the coins that they sold.
     cost: Decimal
+    # How many coins that is, and how much they got.
+    in_shorts: Decimal = NOTHING
+    shorts_entry: Decimal = NOTHING
 
     @property
     def value(self) -> Decimal:
@@ -142,7 +172,7 @@ class Day:
 
     day: date
     totals: Totals
-    positions: dict[str, Position]
+    holdings: dict[str, Holding]
     value: Decimal
     unrealised: Decimal
     growth_index: Decimal
@@ -243,7 +273,9 @@ def _without_price(days: Iterable[Day]) -> list[Gap]:
     since: dict[str, date] = {}
     last = date.min
     for each in days:
-        without = {coin for coin, held in each.positions.items() if held.price is None}
+        without = {
+            coin for coin, held in each.holdings.items() if held.quantity and held.price is None
+        }
         found += [
             Gap("no price", coin, since.pop(coin), last) for coin in sorted(since.keys() - without)
         ]
@@ -257,6 +289,17 @@ def _without_price(days: Iterable[Day]) -> list[Gap]:
 class _Held:
     quantity: Decimal = NOTHING
     cost: Decimal = NOTHING
+
+
+@dataclass(slots=True)
+class _Short:
+    """Coins of yours that the bot sold, and has not bought back yet."""
+
+    asset: str
+    opened_at: datetime
+    quantity: Decimal = NOTHING
+    # What selling them brought, after the fee.
+    entry: Decimal = NOTHING
 
 
 @dataclass(slots=True)
@@ -280,8 +323,12 @@ class _Books:
         self._totals = Totals()
         self._held: dict[str, _Held] = {}
         self._numbers = count(1)
-        # For each coin the lots that are not used up yet, the oldest first.
+        # For each coin your own lots that are not used up yet, the oldest first. The coins that an
+        # open short sold are still in there, because they will be bought back.
         self._open: dict[str, deque[Lot]] = defaultdict(deque)
+        # The open positions of the bot. A long has its own lot.
+        self._longs: dict[int, Lot] = {}
+        self._shorts: dict[int, _Short] = {}
         self._missing: list[_Missing] = []
         # Those of them that a late record can still explain.
         self._recently_missing: dict[str, deque[_Missing]] = defaultdict(deque)
@@ -296,6 +343,9 @@ class _Books:
         if event.type == "difference":
             for item in event.amounts:
                 self._correct(event, item)
+        elif event.type == "position closed":
+            for trade in event.positions:
+                self._end(event, trade.position)
         elif event.type in SWAPS:
             for amounts in _each_swap(event):
                 self._swap(event, amounts)
@@ -306,12 +356,18 @@ class _Books:
             self._totals.trades += 1
 
     def close(self, day: date, prices: Mapping[str, Decimal | None], before: Day | None) -> Day:
-        positions = {
-            coin: Position(held.quantity, ONE if coin == USDT else prices.get(coin), held.cost)
-            for coin, held in sorted(self._held.items())
-        }
-        value = sum((position.value for position in positions.values()), NOTHING)
-        cost = sum((position.cost for position in positions.values()), NOTHING)
+        holdings = {}
+        for coin, held in sorted(self._held.items()):
+            shorts = [short for short in self._shorts.values() if short.asset == coin]
+            holdings[coin] = Holding(
+                held.quantity,
+                ONE if coin == USDT else prices.get(coin),
+                held.cost,
+                sum((short.quantity for short in shorts), NOTHING),
+                sum((short.entry for short in shorts), NOTHING),
+            )
+        value = sum((holding.value for holding in holdings.values()), NOTHING)
+        cost = sum((holding.cost for holding in holdings.values()), NOTHING)
         totals = replace(self._totals)
         index, value_before, earlier = ONE, NOTHING, Totals()
         if before is not None:
@@ -320,7 +376,7 @@ class _Books:
         return Day(
             day,
             totals,
-            positions,
+            holdings,
             value=value,
             unrealised=value - cost,
             growth_index=grow(index, value_before, put_in, taken_out, value),
@@ -446,10 +502,16 @@ class _Books:
 
         # The fees of a purchase are part of its cost, and those of a sale lower its result.
         is_purchase = _is_purchase(amounts[0], given, received)
-        if given:
+        opened = next((trade for trade in event.positions if trade.opened), None)
+        if given and opened and not is_purchase:
+            self._sell_short(event, opened.position, given, value, all_fees)
+        elif given:
             sale_fees = NOTHING if is_purchase else all_fees
             is_outside = given.asset in outside
-            self._dispose(event, "sale", given, value, sale_fees, is_outside=is_outside)
+            closes = () if is_purchase else event.positions
+            self._dispose(
+                event, "sale", given, value, sale_fees, is_outside=is_outside, closes=closes
+            )
         quantity, cost = received.quantity if received else NOTHING, value
         paid_apart = []
         for fee, worth in fees:
@@ -461,7 +523,13 @@ class _Books:
                 cost += worth if is_purchase else NOTHING
                 paid_apart.append((fee, worth))
         if received and received.asset not in outside:
-            self._receive(event, received.asset, quantity, cost)
+            if is_purchase and opened:
+                self._receive_long(event, opened.position, received.asset, quantity, cost)
+            else:
+                if is_purchase:
+                    quantity, cost = self._buy_back(event, quantity, cost)
+                if quantity:
+                    self._receive(event, received.asset, quantity, cost)
         for fee, worth in paid_apart:
             self._dispose(event, "fee", fee, worth, is_outside=fee.asset in outside)
 
@@ -501,6 +569,9 @@ class _Books:
     # --- Lots ---
 
     def _receive(self, event: LedgerEvent, asset: str, quantity: Decimal, cost: Decimal) -> None:
+        self._open[asset].append(self._new_lot(event, asset, quantity, cost))
+
+    def _new_lot(self, event: LedgerEvent, asset: str, quantity: Decimal, cost: Decimal) -> Lot:
         lot = Lot(
             next(self._numbers),
             asset,
@@ -511,13 +582,19 @@ class _Books:
             remaining=quantity,
             remaining_cost=cost,
         )
-        self._open[asset].append(lot)
         # USDT always costs what it is worth, so its lots tell nothing.
         if asset != USDT:
             self.lots.append(lot)
+        self._change(asset, quantity, cost)
+        return lot
+
+    def _change(self, asset: str, quantity: Decimal, cost: Decimal) -> None:
         held = self._held.setdefault(asset, _Held())
         held.quantity += quantity
         held.cost += cost
+        # A short can have sold all of your coins. What that brought still counts here.
+        if not held.quantity and not any(short.asset == asset for short in self._shorts.values()):
+            del self._held[asset]
 
     def _dispose(
         self,
@@ -528,19 +605,21 @@ class _Books:
         fee: Decimal = NOTHING,
         *,
         is_outside: bool = False,
+        closes: Iterable[PositionTrade] = (),
     ) -> None:
         parts: Iterable[tuple[Lot | None, Decimal, Decimal]]
         if is_outside:
             # Money that never was in your balance cost exactly what it was worth.
             parts = [(None, item.quantity, proceeds)]
         else:
-            parts = self._take_oldest(event, item, proceeds)
+            parts = self._take(event, item, proceeds, closes)
         for lot, quantity, cost in parts:
             disposal = Disposal(
                 kind,
                 item.asset,
                 event.occurred_at,
                 lot,
+                lot.acquired_at if lot else None,
                 quantity,
                 proceeds * quantity / item.quantity,
                 fee * quantity / item.quantity,
@@ -556,35 +635,63 @@ class _Books:
             if disposal.gain or not (is_outside or item.asset == USDT):
                 self.disposals.append(disposal)
 
-    def _take_oldest(
-        self, event: LedgerEvent, item: Amount, worth: Decimal
+    def _take(
+        self, event: LedgerEvent, item: Amount, worth: Decimal, closes: Iterable[PositionTrade]
     ) -> Iterator[tuple[Lot | None, Decimal, Decimal]]:
         """From which lot, how many coins, and what they had cost."""
-        lots, left = self._open[item.asset], item.quantity
-        while left and lots:
-            lot = lots[0]
-            quantity = min(left, lot.remaining)
+        held = self._held.get(item.asset)
+        # The lots have more than this while a short is open.
+        there = min(item.quantity, held.quantity if held else NOTHING)
+        left = there
+        for lot, most in self._in_order(item.asset, closes):
+            if not left:
+                break
+            quantity = min(left, most, lot.remaining)
+            if not quantity:
+                continue
             cost = lot.remaining_cost * quantity / lot.remaining
             lot.remaining -= quantity
             lot.remaining_cost -= cost
-            if not lot.remaining:
-                lots.popleft()
-            held = self._held[item.asset]
-            held.quantity -= quantity
-            held.cost -= cost
-            if not held.quantity:
-                del self._held[item.asset]
+            self._change(item.asset, -quantity, -cost)
             left -= quantity
             yield lot, quantity, cost
+        lots = self._open[item.asset]
+        while lots and not lots[0].remaining:
+            lots.popleft()
+        left += item.quantity - there
         if left:
-            # Nobody can use more than they have, so the record of how these came in is missing.
-            # They count as put in right now, which makes neither a gain nor a loss.
-            cost = worth * left / item.quantity
-            self._totals.put_in += cost
-            missing = _Missing(item.asset, event.occurred_at, left)
-            self._missing.append(missing)
-            self._recently_missing[item.asset].append(missing)
-            yield None, left, cost
+            yield None, left, self._bring_in(event, item.asset, left, worth * left / item.quantity)
+
+    def _in_order(
+        self, asset: str, closes: Iterable[PositionTrade]
+    ) -> Iterator[tuple[Lot, Decimal]]:
+        """The lots that coins are taken from, one after the other, and how many at most.
+
+        A trade that closes a long takes the coins of that one. Everything else takes your own coins
+        first, and those of the bot only when there are no others.
+        """
+        for trade in closes:
+            lot = self._longs.get(trade.position)
+            if lot is not None and lot.asset == asset:
+                yield lot, trade.quantity
+        for lot in self._open[asset]:
+            yield lot, lot.remaining
+        for lot in self._longs.values():
+            if lot.asset == asset:
+                yield lot, lot.remaining
+
+    def _bring_in(
+        self, event: LedgerEvent, asset: str, quantity: Decimal, worth: Decimal
+    ) -> Decimal:
+        """Nobody can use more than they have, so the record of how these came in is missing.
+
+        They count as put in right now, which makes neither a gain nor a loss.
+        """
+        self._totals.put_in += worth
+        missing = _Missing(asset, event.occurred_at, quantity)
+        self._missing.append(missing)
+        self._recently_missing[asset].append(missing)
+        return worth
 
     def _cost_of_oldest(self, item: Amount) -> Decimal:
         cost, left = NOTHING, item.quantity
@@ -594,6 +701,81 @@ class _Books:
             left -= quantity
         found = item.quantity - left
         return cost * item.quantity / found if found else NOTHING
+
+    # --- Positions of the bot ---
+
+    def _receive_long(
+        self, event: LedgerEvent, position: int, asset: str, quantity: Decimal, cost: Decimal
+    ) -> None:
+        """Apart from your other coins. Binance can fill one order in many trades."""
+        lot = self._longs.get(position)
+        if lot is None:
+            self._longs[position] = self._new_lot(event, asset, quantity, cost)
+            return
+        lot.quantity += quantity
+        lot.cost += cost
+        lot.remaining += quantity
+        lot.remaining_cost += cost
+        self._change(asset, quantity, cost)
+
+    def _sell_short(
+        self, event: LedgerEvent, position: int, item: Amount, value: Decimal, fees: Decimal
+    ) -> None:
+        held = self._held.get(item.asset)
+        lacking = item.quantity - (held.quantity if held else NOTHING)
+        if lacking > 0:
+            worth = value * lacking / item.quantity
+            self._receive(
+                event, item.asset, lacking, self._bring_in(event, item.asset, lacking, worth)
+            )
+        short = self._shorts.setdefault(position, _Short(item.asset, event.occurred_at))
+        short.quantity += item.quantity
+        short.entry += value - fees
+        self._change(item.asset, -item.quantity, fees - value)
+
+    def _buy_back(
+        self, event: LedgerEvent, quantity: Decimal, cost: Decimal
+    ) -> tuple[Decimal, Decimal]:
+        """Realises the results of shorts. Returns the coins that were not needed for them."""
+        for trade in event.positions:
+            short = self._shorts.get(trade.position)
+            if short is None or not short.quantity:
+                continue
+            needed = min(quantity, short.quantity)
+            entry, paid = short.entry * needed / short.quantity, cost * needed / quantity
+            short.quantity -= needed
+            short.entry -= entry
+            quantity, cost = quantity - needed, cost - paid
+            self._change(short.asset, needed, entry)
+            disposal = Disposal(
+                "short",
+                short.asset,
+                event.occurred_at,
+                None,
+                short.opened_at,
+                needed,
+                proceeds=entry,
+                fee=NOTHING,
+                cost=paid,
+                transaction_id=event.transaction_id,
+                symbol=event.symbol,
+                order_id=event.order_id,
+            )
+            self._totals.realised += disposal.gain
+            self.disposals.append(disposal)
+        return quantity, cost
+
+    def _end(self, event: LedgerEvent, position: int) -> None:
+        lot, short = self._longs.pop(position, None), self._shorts.pop(position, None)
+        if lot is not None and lot.remaining:
+            # Too little to sell. From now on these are coins like any others.
+            insort(self._open[lot.asset], lot, key=lambda each: each.number)
+        if short is not None:
+            self._change(short.asset, short.quantity, short.entry)
+            if short.quantity:
+                # Too little to buy back, so these coins of yours were sold for good.
+                rest = Amount(short.asset, -short.quantity, "given")
+                self._dispose(event, "sale", rest, short.entry)
 
 
 def _each_swap(event: LedgerEvent) -> list[list[Amount]]:

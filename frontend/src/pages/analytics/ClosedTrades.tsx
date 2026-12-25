@@ -14,7 +14,7 @@ export function ClosedTrades({ data: { trades, trades_left_out: leftOut } }: { d
         Closed trades
       </h2>
       <dl>
-        <Row name="Trades that sold a coin">{trades.closed.toLocaleString("en-US")}</Row>
+        <Row name="Trades with a profit or a loss">{trades.closed.toLocaleString("en-US")}</Row>
         <Row name="Win rate">
           {trades.win_rate === null ? (
             <Unknown meaning={NONE} />
@@ -58,8 +58,9 @@ export function ClosedTrades({ data: { trades, trades_left_out: leftOut } }: { d
         </Row>
       </dl>
       <p className="max-w-prose pt-3 text-small text-muted">
-        The profit factor is what the winners brought for each USDT that the losers cost. Your
-        oldest coins count as sold first.
+        The profit factor is what the winners brought for each USDT that the losers cost. When you
+        sell coins yourself, the oldest count as sold first. A trade of the bot counts for the
+        position that it closes.
         {leftOut > 0 ? ` ${explainLeftOut(leftOut)}` : ""}
       </p>
     </Pane>

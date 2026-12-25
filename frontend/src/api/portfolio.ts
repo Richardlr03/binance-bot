@@ -13,9 +13,16 @@ export interface Holding {
   /** In USDT, like the ones below. Null when Binance has no price, and until it was read. */
   price: string | null;
   value: string | null;
-  /** What you paid for all of it. Null while the figures do not include all of it yet. */
+  /**
+   * What you paid for all of it, without what open shorts got for the coins that they sold. Null
+   * while the figures do not include all of it yet, like everything below.
+   */
   cost: string | null;
+  /** Also of the open shorts. */
   unrealised: string | null;
+  /** How many coins they sold and will buy back, and how much they got. */
+  in_shorts: string | null;
+  shorts_entry: string | null;
 }
 
 export interface OpenOrder {

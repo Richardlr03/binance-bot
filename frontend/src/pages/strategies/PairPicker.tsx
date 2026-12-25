@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { type KeyboardEvent, useId, useState } from "react";
-import { pairsQuery } from "../../api/strategies";
+import { type PairsToTrade, pairsQuery } from "../../api/strategies";
+import { formatQuantity } from "../../lib/money";
 import { Button } from "../../ui/Button";
+import { coinOf } from "../orders/outcome";
 
 /** Chooses from the pairs that Binance takes orders for right now. */
 export function PairPicker({
@@ -14,7 +16,8 @@ export function PairPicker({
   onChange: (pairs: string[]) => void;
   problem?: string | undefined;
 }) {
-  const { data: pairs = [], error } = useQuery(pairsQuery);
+  const { data, error } = useQuery(pairsQuery);
+  const pairs = data?.symbols ?? [];
   const [typed, setTyped] = useState("");
   const listId = useId();
   const noteId = useId();
@@ -80,8 +83,23 @@ export function PairPicker({
           ))}
         </ul>
       ) : null}
+      {data && chosen.length > 0 ? (
+        <p className="text-small text-muted">{forShorts(chosen, data)}</p>
+      ) : null}
     </div>
   );
+}
+
+/** "Shorts can sell at most 0.5 BTC and 0 SOL of yours now. Without coins, only longs can open." */
+export function forShorts(
+  chosen: string[],
+  { coins_for_shorts: coins }: Pick<PairsToTrade, "coins_for_shorts">,
+): string {
+  const each = chosen.map((pair) => `${formatQuantity(coins[pair] ?? "0")} ${coinOf(pair)}`);
+  const last = each.pop();
+  const all = each.length > 0 ? `${each.join(", ")} and ${last}` : last;
+  const without = chosen.some((pair) => !coins[pair]) ? " Without coins, only longs can open." : "";
+  return `Shorts can sell at most ${all} of yours now.${without}`;
 }
 
 /** "btc" means BTCUSDT too. */

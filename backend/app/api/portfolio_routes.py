@@ -32,6 +32,7 @@ from app.portfolio.models import (
     OpenOrder,
     TransactionType,
 )
+from app.portfolio.performance import NOTHING
 from app.portfolio.records import DECIMALS, TOO_LARGE
 from app.portfolio.streams import LAUNCH
 
@@ -49,9 +50,14 @@ class Holding(BaseModel):
     # Empty when Binance has no price, and until the figures were worked out for the first time.
     price: Exact | None
     value: Rounded | None
-    # Empty while the figures do not include all of these coins yet.
+    # Empty while the figures do not include all of these coins yet, like everything below. What
+    # open shorts got for the coins that they sold is taken off the cost.
     cost: Rounded | None
+    # Also of the open shorts.
     unrealised: Rounded | None
+    # How many coins they sold and will buy back, and how much they got.
+    in_shorts: Exact | None
+    shorts_entry: Rounded | None
 
 
 class Order(BaseModel):
@@ -201,13 +207,21 @@ def _holdings(db: Session, account: ExchangeAccount) -> list[Holding]:
     """The most valuable first, and at the end those without a price."""
     now = performance.latest(db, account)
     known = {coin.asset: coin for coin in now.coins} if now else {}
+    held = report.holdings(db, account.id)
+    owned = {row.asset for row in held}
+    # Open shorts can have sold all that you had of a coin.
+    held += [
+        report.Holding(coin.asset, NOTHING, NOTHING, NOTHING, NOTHING)
+        for coin in known.values()
+        if coin.in_shorts and coin.asset not in owned
+    ]
     found = []
-    for row in report.holdings(db, account.id):
+    for row in held:
         coin = known.get(row.asset)
         price = coin.price if coin else None
         value = None if price is None else row.total * price
         # Right after a sync the figures can still be those from before a trade.
-        cost = coin.cost if coin and coin.quantity == row.total else None
+        counted = coin if coin and coin.quantity == row.total else None
         found.append(
             Holding(
                 asset=row.asset,
@@ -218,8 +232,10 @@ def _holdings(db: Session, account: ExchangeAccount) -> list[Holding]:
                 total=row.total,
                 price=price,
                 value=value,
-                cost=cost,
-                unrealised=None if value is None or cost is None else value - cost,
+                cost=counted.cost if counted else None,
+                unrealised=None if value is None or counted is None else value - counted.cost,
+                in_shorts=counted.in_shorts if counted else None,
+                shorts_entry=counted.shorts_entry if counted else None,
             )
         )
     return sorted(found, key=lambda row: (row.value is None, -(row.value or 0), row.asset))

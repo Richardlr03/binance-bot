@@ -9,6 +9,7 @@ import { Pane } from "../../shell/Frame";
 import { Button } from "../../ui/Button";
 import { CodeField } from "../../ui/Field";
 import { Attention, Failure } from "../../ui/Notice";
+import { countOpen } from "../bot/words";
 import { Connect } from "./Connect";
 
 export function ConnectionPane({
@@ -114,6 +115,7 @@ function Row({ name, children }: { name: string; children: ReactNode }) {
 function Disconnect() {
   const [isAsking, setIsAsking] = useState(false);
   const { data: bot } = useQuery(botQuery);
+  const openNow = bot ? countOpen(bot.open.longs, bot.open.shorts) : "";
   const queryClient = useQueryClient();
   const attempt = useMutation({
     mutationFn: disconnect,
@@ -138,11 +140,10 @@ function Disconnect() {
         This deletes the key from this app, and stops the bot and the reading. Your history stays.
         To switch the key off completely, delete it on Binance too.
       </p>
-      {bot && bot.buys.count > 0 ? (
+      {openNow ? (
         <Attention>
-          The bot still holds {bot.buys.count === 1 ? "1 buy" : `${bot.buys.count} buys`}. Any
-          stop-losses and take-profits stay on Binance, but nobody looks after them until you
-          connect a key again.
+          The bot still has {openNow} open. Any stop-losses and take-profits stay on Binance, but
+          nobody looks after them until you connect a key again.
         </Attention>
       ) : null}
       <CodeField autoFocus />

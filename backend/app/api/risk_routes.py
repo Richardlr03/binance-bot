@@ -65,17 +65,23 @@ class InMoney(BaseModel):
 
 class CoinUse(BaseModel):
     coin: str
-    # With what open orders may still buy of it.
+    # With what open orders may still buy of it, and with what open shorts will buy back.
     value: Rounded
-    # Worth more than the smallest order on Binance, so it is an open position.
+    # Of this, what open shorts will buy back.
+    shorts: Rounded
+    # Worth more than the smallest order on Binance, so it is one of the different coins.
     counts: bool
 
 
 class Today(BaseModel):
-    """Your whole account since 00:00 UTC, without what you moved in or out."""
+    """Since 00:00 UTC."""
 
+    # Of your whole account, without what you moved in or out.
     result: Rounded
-    # At its worst, as a positive number. The daily limit is compared with this.
+    # Of the bot's longs and shorts alone. Empty while the engine has not looked at them today.
+    positions: Rounded | None
+    # The worse one of these two at its worst, as a positive number. The daily limit is compared
+    # with this.
     worst_loss: Rounded
     limit_hit_at: datetime | None
 
@@ -94,7 +100,9 @@ class Risk(BaseModel):
     # What follows is from the engine's last look at your account, with the newest prices. This is
     # when those are from.
     at: datetime | None
+    # USDT for new positions, and what is kept for buying back the open shorts.
     free: Exact | None
+    for_shorts: Rounded | None
     equity: Rounded | None
     exposure: Rounded | None
     in_money: InMoney | None
@@ -112,26 +120,32 @@ def risk(settings: CurrentSettings, database: CurrentDatabase, now: Now) -> Risk
         seen = report.last_seen(db, settings.binance_account, state.read_state(db), number)
         today = report.risk_today(db, number, now)
         result = report.account_today(today, seen) if today else Decimal(0)
+        open_now = report.open_positions(db, number, seen)
+        of_positions = report.result_today(db, number, now, open_now) if today else None
         in_money = report.in_money(saved.limits, seen, today) if saved and seen else None
         return Risk(
             limits=EnteredLimits(**as_entered(saved.limits)) if saved else None,
             saved_at=saved.created_at if saved else None,
             at=seen.at if seen else None,
-            free=seen.free if seen else None,
+            free=max(seen.free, Decimal(0)) if seen else None,
+            for_shorts=seen.for_shorts if seen else None,
             equity=seen.equity if seen else None,
             exposure=seen.exposure if seen else None,
             in_money=InMoney.model_validate(in_money, from_attributes=True) if in_money else None,
             coins=[
-                CoinUse(coin=each.coin, value=each.value + each.buying_usdt, counts=each.counts)
-                for each in sorted(seen.positions.values(), key=lambda each: -each.value)
-                if each.value + each.buying_usdt > 0
+                CoinUse(
+                    coin=each.coin, value=each.used, shorts=each.shorts_usdt, counts=each.counts
+                )
+                for each in sorted(seen.pairs.values(), key=lambda each: -each.used)
+                if each.used > 0
             ]
             if seen
             else [],
             today=Today(
                 result=result,
+                positions=of_positions,
                 # The engine looks every half minute, and this moment can be worse.
-                worst_loss=max(-today.lowest_pnl, -result, Decimal(0)),
+                worst_loss=max(-today.lowest_pnl, -result, -(of_positions or 0), Decimal(0)),
                 limit_hit_at=today.limit_hit_at,
             )
             if today
@@ -157,7 +171,7 @@ def change(
     now: Now,
     confirm: ConfirmCode,
 ) -> None:
-    """Counts from the next order on. Open buys keep the stop-loss that they were made with."""
+    """Counts from the next order on. Open positions keep the stop-loss that they opened with."""
     entered = new.limits.model_dump()
     with database() as db:
         limits = read_limits(entered, _coins(db))

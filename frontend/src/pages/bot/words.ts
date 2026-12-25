@@ -3,25 +3,60 @@ import type {
   Entry,
   OrderShort,
   OrderStatus,
+  PositionSide,
   Protection,
-  Purpose,
   Run,
   SignalKind,
+  SignalRow,
 } from "../../api/bot";
 import type { LimitName } from "../../api/risk";
 import type { Interval } from "../../api/strategies";
 import { formatPrice, formatQuantity } from "../../lib/money";
 
-export const PURPOSES: Record<Purpose, string> = {
-  buy: "Buy",
-  sell: "Sale",
-  "stop-loss": "Stop-loss",
-  "take-profit": "Take-profit",
-  // Binance did not accept its stop-loss, and the bot keeps nothing without one that it wanted.
-  unprotected: "Sale of an unprotected buy",
+export const SIDES: Record<PositionSide, string> = { long: "Long", short: "Short" };
+
+const SIGNALS: Record<SignalKind, string> = {
+  hold: "Hold",
+  "open long": "Open long",
+  "open short": "Open short",
+  close: "Close",
 };
 
-export const SIGNALS: Record<SignalKind, string> = { buy: "Buy", sell: "Sell", hold: "Hold" };
+/** "Open short", "Close long". The pair comes after it. */
+export function nameOfSignal({ kind, side }: Pick<SignalRow, "kind" | "side">): string {
+  return kind === "close" ? `Close ${side ?? "position"}` : SIGNALS[kind];
+}
+
+type About = Pick<Entry, "purpose" | "side">;
+
+/** "Open short", "Stop-loss of long". The pair comes after it. */
+export function nameOfOrder({ purpose, side }: About): string {
+  const position = side ?? "position";
+  switch (purpose) {
+    case "open":
+      return `Open ${position}`;
+    case "close":
+      return `Close ${position}`;
+    case "stop-loss":
+      return `Stop-loss of ${position}`;
+    case "take-profit":
+      return `Take-profit of ${position}`;
+    // Binance did not accept its stop-loss, and the bot keeps nothing without one that it wanted.
+    case "unprotected":
+      return `Close unprotected ${position}`;
+  }
+}
+
+/** "1 long and 2 shorts". Nothing when there are none. */
+export function countOpen(longs: number, shorts: number): string {
+  return [longs > 0 ? count(longs, "long") : "", shorts > 0 ? count(shorts, "short") : ""]
+    .filter(Boolean)
+    .join(" and ");
+}
+
+function count(number: number, what: string): string {
+  return number === 1 ? `1 ${what}` : `${number} ${what}s`;
+}
 
 export const STATUSES: Record<OrderStatus, string> = {
   sending: "On its way",
@@ -36,15 +71,16 @@ export const STATUSES: Record<OrderStatus, string> = {
   "never placed": "Never reached Binance",
 };
 
+/** What closed a position, or a part of it. */
 export const CLOSES: Record<CloseKind, string> = {
-  signal: "Sold by a signal",
+  signal: "Signal",
   "stop-loss": "Stop-loss",
   "take-profit": "Take-profit",
-  unprotected: "Sold, because Binance did not accept its stop-loss",
-  "by hand": "You sold it",
-  fees: "Used for fees",
-  missing: "The coins were gone",
-  leftover: "Too small to sell",
+  unprotected: "Binance did not accept its stop-loss",
+  "by hand": "You sold its coins",
+  fees: "Fees took its coins",
+  missing: "Its coins were gone",
+  leftover: "Too small to trade",
   reset: "You reset your virtual funds",
 };
 
@@ -54,7 +90,7 @@ export const PROTECTIONS: Record<Protection, string | null> = {
   placed: null,
   needed: "Its stop-loss or take-profit is being placed.",
   removed: "Its stop-loss and take-profit were cancelled on Binance.",
-  refused: "Binance does not accept its stop-loss, so it is being sold.",
+  refused: "Binance does not accept its stop-loss, so it is being closed.",
 };
 
 export const LIMITS: Record<LimitName, string> = {
@@ -92,33 +128,59 @@ export interface Outcome {
 
 const NEEDS_YOU = new Set<OrderStatus>(["rejected", "unknown"]);
 
-export function outcomeOfOrder(order: OrderShort, purpose: Purpose): Outcome {
+export function outcomeOfOrder(order: OrderShort, about: About): Outcome {
   return {
     text: STATUSES[order.status],
-    more: order.status_reason ?? waitsFor(order, purpose),
+    more: order.status_reason ?? waitsFor(order, about),
     needsYou: NEEDS_YOU.has(order.status),
   };
 }
 
-function waitsFor(order: OrderShort, purpose: Purpose): string | null {
+/** A long is sold when it closes. A short is bought back, so its two prices are the other way. */
+function waitsFor(order: OrderShort, { purpose, side }: About): string | null {
   if (order.status !== "open") return null;
+  const isShort = side === "short";
+  const what = isShort ? "Buys back" : "Sells";
   if (purpose === "stop-loss" && order.stop_price)
-    return `Sells when the price falls to ${formatPrice(order.stop_price)}.`;
+    return `${what} when the price ${isShort ? "rises" : "falls"} to ${formatPrice(order.stop_price)}.`;
   if (purpose === "take-profit" && order.limit_price)
-    return `Sells when the price rises to ${formatPrice(order.limit_price)}.`;
+    return `${what} when the price ${isShort ? "falls" : "rises"} to ${formatPrice(order.limit_price)}.`;
   return null;
 }
 
-export function outcomeOfEntry({ order, purpose, refusal }: Entry): Outcome {
-  if (order) return outcomeOfOrder(order, purpose);
-  return { text: "Not allowed by your limits", more: refusal, needsYou: false };
+const NOT_ALLOWED = "Not allowed by your limits";
+
+export function outcomeOfEntry(entry: Entry): Outcome {
+  if (entry.order) return outcomeOfOrder(entry.order, entry);
+  return { text: NOT_ALLOWED, more: entry.refusal, needsYou: false };
 }
 
-export function outcomeOfRun({ signal, error, refusal, order }: Run): Outcome {
+/** What came of one signal, or of a run without any. */
+export function outcomeOfSignal(signal: SignalRow | null, error: string | null): Outcome {
+  if (signal?.refusal) return { text: NOT_ALLOWED, more: signal.refusal, needsYou: false };
+  if (signal?.order) {
+    const purpose = signal.kind === "close" ? "close" : "open";
+    return outcomeOfOrder(signal.order, { purpose, side: signal.side });
+  }
   // Because of a mistake in the strategy, or because Binance did not answer.
-  if (error) return { text: "The run failed", more: error, needsYou: true };
-  if (refusal) return { text: "Not allowed by your limits", more: refusal, needsYou: false };
-  if (order) return outcomeOfOrder(order, signal === "buy" ? "buy" : "sell");
-  if (signal === "hold") return { text: "Nothing to do", more: null, needsYou: false };
+  if (error)
+    return { text: signal ? "Not carried out" : "The run failed", more: error, needsYou: true };
+  if (signal?.kind === "hold") return { text: "Nothing to do", more: null, needsYou: false };
   return { text: "Being decided", more: null, needsYou: false };
+}
+
+/** One signal of a run. A strategy can also close one position and open another at once. */
+export interface Answer {
+  key: string;
+  run: Run;
+  /** Null when the run brought none. */
+  signal: SignalRow | null;
+}
+
+export function answersOf(runs: Run[]): Answer[] {
+  return runs.flatMap((run): Answer[] =>
+    run.signals.length === 0
+      ? [{ key: `${run.id}`, run, signal: null }]
+      : run.signals.map((signal, index) => ({ key: `${run.id} ${index}`, run, signal })),
+  );
 }

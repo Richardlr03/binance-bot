@@ -28,7 +28,9 @@ export interface Risk {
    * was one.
    */
   at: string | null;
+  /** USDT for new positions, and what is kept for buying back the open shorts. */
   free: string | null;
+  for_shorts: string | null;
   equity: string | null;
   exposure: string | null;
   /** What a share comes to right now, in USDT. */
@@ -36,8 +38,15 @@ export interface Risk {
     "allocation_per_trade" | "max_per_coin" | "max_exposure" | "risk_per_trade" | "max_daily_loss",
     string
   > | null;
-  coins: { coin: string; value: string; counts: boolean }[];
-  today: { result: string; worst_loss: string; limit_hit_at: string | null } | null;
+  /** `shorts` is the part of the value that open shorts will buy back. */
+  coins: { coin: string; value: string; shorts: string; counts: boolean }[];
+  /** Of your whole account, and of the bot's longs and shorts alone. */
+  today: {
+    result: string;
+    positions: string | null;
+    worst_loss: string;
+    limit_hit_at: string | null;
+  } | null;
   budgets: { strategy_id: number; strategy: string; budget: string; used: string }[];
 }
 

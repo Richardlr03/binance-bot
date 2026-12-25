@@ -23,9 +23,13 @@ from app.execution.sender import Both, FillNow, StopLoss, TakeProfit, is_clear_n
 NOW = datetime(2026, 3, 2, 9, 0, 0, tzinfo=UTC)
 KEY = hmac_key(SecretStr("my-api-key"), SecretStr("my-secret"))
 BUY = FillNow("bnbot-1", "BTCUSDT", "buy", Decimal("0.01000"), Decimal("48300.10"))
-STOP = StopLoss("bnbot-2", "BTCUSDT", Decimal("0.00999"), Decimal(45000))
-TAKE = TakeProfit("bnbot-3", "BTCUSDT", Decimal("0.00999"), Decimal(52000))
+# Those of a long sell it, and those of a short buy it back.
+STOP = StopLoss("bnbot-2", "BTCUSDT", "sell", Decimal("0.00999"), Decimal(45000))
+TAKE = TakeProfit("bnbot-3", "BTCUSDT", "sell", Decimal("0.00999"), Decimal(52000))
 BOTH = Both("bnbot-4", STOP, TAKE)
+STOP_OF_SHORT = StopLoss("bnbot-5", "BTCUSDT", "buy", Decimal("0.01002"), Decimal(52000))
+TAKE_OF_SHORT = TakeProfit("bnbot-6", "BTCUSDT", "buy", Decimal("0.01002"), Decimal(45000))
+BOTH_OF_SHORT = Both("bnbot-7", STOP_OF_SHORT, TAKE_OF_SHORT)
 
 
 class Line:
@@ -128,6 +132,56 @@ ACTIONS: dict[str, tuple[Action, tuple[str, str, dict[str, str]]]] = {
                 "belowType": "STOP_LOSS",
                 "belowStopPrice": "45000",
                 "belowClientOrderId": "bnbot-2",
+            },
+        ),
+    ),
+    "the stop-loss of a short": (
+        lambda orders: orders.place(STOP_OF_SHORT),
+        (
+            "POST",
+            ORDER,
+            COMMON
+            | {
+                "side": "BUY",
+                "type": "STOP_LOSS",
+                "quantity": "0.01002",
+                "stopPrice": "52000",
+                "newClientOrderId": "bnbot-5",
+            },
+        ),
+    ),
+    "the take-profit of a short": (
+        lambda orders: orders.place(TAKE_OF_SHORT),
+        (
+            "POST",
+            ORDER,
+            COMMON
+            | {
+                "side": "BUY",
+                "type": "LIMIT_MAKER",
+                "quantity": "0.01002",
+                "price": "45000",
+                "newClientOrderId": "bnbot-6",
+            },
+        ),
+    ),
+    # The other way round: above the price it is a stop-loss, and below it a take-profit.
+    "both of a short": (
+        lambda orders: orders.place_both(BOTH_OF_SHORT),
+        (
+            "POST",
+            f"{LIST}/oco",
+            COMMON
+            | {
+                "side": "BUY",
+                "quantity": "0.01002",
+                "listClientOrderId": "bnbot-7",
+                "aboveType": "STOP_LOSS",
+                "aboveStopPrice": "52000",
+                "aboveClientOrderId": "bnbot-5",
+                "belowType": "LIMIT_MAKER",
+                "belowPrice": "45000",
+                "belowClientOrderId": "bnbot-6",
             },
         ),
     ),

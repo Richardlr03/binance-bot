@@ -3,7 +3,8 @@
 **Decided:** 24 December 2026, Phase 4. It sends orders to Demo Trading only.
 
 Section 6 of [the proposal](../proposal.md) says what the bot does. This note says how it is built,
-and settles what the proposal left open.
+and settles what the proposal left open. Since 25 December 2026, the bot opens and closes long and
+short positions. [Decision 9](0009-long-and-short.md) says what that means.
 
 ## The programs
 
@@ -36,15 +37,15 @@ and settles what the proposal left open.
 goes through the same steps about every second, also after a restart and while the bot is stopped:
 
 1. Orders without a clear result are looked up on Binance by their ID. Those that ended are booked:
-   every trade once, together with the buy that it opens or closes.
-2. Buys without their stop-loss and take-profit get them.
+   every trade once, together with the position that it opens or closes.
+2. Positions without their stop-loss and take-profit get them.
 3. Orders, coins and money are compared with Binance. This happens every half minute, right after
    every order, and as soon as Binance reports something about your account. Each time, the results of
    the day are worked out again, for your account and for every strategy.
 4. Only then do strategies run, one at a time.
 
 When a step fails, the engine waits a second and begins again with the first one. Every further
-failure doubles that, up to half a minute. So nothing is bought until a comparison has worked again.
+failure doubles that, up to half a minute. So nothing is opened until a comparison has worked again.
 
 An order is saved as *sending* before it is sent. So after a crash it does not matter whether that
 happened just before or just after sending: in both cases Binance is asked. Orders are valid for five
@@ -59,47 +60,49 @@ running somewhere. Then the bot stops and says so.
 
 ## Stop-loss and take-profit
 
-- **The stop-loss is a stop order that sells at the market price**, so it always gets out. A limit
-  could leave you with a coin that keeps falling.
+- **The stop-loss is a stop order that trades at the market price**, so it always gets out. A limit
+  could leave you in a position that keeps losing.
 - **The take-profit is a waiting limit order.** It does not count towards the five stop orders that
-  Binance allows for each pair, so five buys of a coin can be protected at once.
+  Binance allows for each pair, so five positions in a coin can be protected at once.
 - **Binance links the two**: when one starts to fill, the other is cancelled. If a take-profit fills
   only partly, the bot protects the rest again.
-- **Binance also offers to place them together with the buy.** The bot does not use that, because they
-  would only start once the buy has filled completely. A buy of the bot may fill partly.
+- **Binance also offers to place them together with the first order.** The bot does not use that,
+  because they would only start once that order has filled completely. An order of the bot may fill
+  partly.
 - **If you cancel a stop-loss on Binance yourself, it stays cancelled.** The bot says so and does not
   put it back. One that Binance ended is put back.
-- **A buy must still be worth Binance's minimum order value at its stop-loss.** Otherwise it could not
-  be sold there, so it is rejected.
-- **Binance checks both before the buy.** If it refuses the stop-loss or the take-profit, nothing is
-  bought.
-- **A buy that cannot be protected is sold.** That happens when Binance refuses the orders all the same,
-  or when a buy filled so little that the rest is too small for them. It is sold at your slippage limit
-  or better, and tried again until it works. During an emergency stop it waits, because that one sells
-  nothing.
-- **A strategy with open buys can be paused, but not deleted.** Its buys keep their stop-losses.
+- **A long must still be worth Binance's minimum order value at its stop-loss, and a short at its
+  take-profit.** Otherwise it could not be closed there, so it is rejected.
+- **Binance checks both before the position is opened.** If it refuses the stop-loss or the
+  take-profit, nothing is opened.
+- **A position that cannot be protected is closed.** That happens when Binance refuses the orders all
+  the same, or when so little filled that the rest is too small for them. It is closed at your
+  slippage limit or better, and tried again until it works. During an emergency stop it waits, because
+  that one closes nothing.
+- **A strategy with open positions can be paused, but not deleted.** They keep their stop-losses.
 
 ## Amounts
 
 - **Only pairs priced in USDT**, because all limits, budgets and results are in USDT.
-- **No buys in a pair with a rule that the bot does not know.** Binance adds new kinds of rules now and
-  then. What is there already can still be sold.
-- **What a buy cost includes its fee**, whichever coin the fee is paid in.
-- **The leftover of a buy that is too small to sell** leaves at its cost. It is neither a gain nor a
+- **Nothing is opened in a pair with a rule that the bot does not know.** Binance adds new kinds of
+  rules now and then. What is open already can still be closed.
+- **What a long cost includes its fee**, whichever coin the fee is paid in.
+- **The leftover of a long that is too small to sell** leaves at its cost. It is neither a gain nor a
   loss, and joins the coins that no strategy bought.
-- **Protected coins are never sold by a signal.** The bot does not buy a coin of which you hold less
-  than you protect, because it could not sell it again.
+- **Protected coins are never sold.** A short cannot sell them. A long only sells what it bought itself.
 - **An order without a result counts as filled** in every limit, until the result is known.
 - **The day's profit or loss** is the change of your equity since 00:00 UTC, or since the engine first
   looked that day. Every change of your balance that the bot did not make counts as a transfer, and is
   taken out at the price of that moment. The daily limit is a share of the equity the day began with,
-  and of what you moved since.
+  and of what you moved since. It counts this result or that of the bot's positions alone, whichever
+  is worse.
 
 ## Coins that are missing
 
-When you own less of a coin than the open buys say, Binance is right and the oldest buys are reduced.
-Coins that wait in a stop-loss or take-profit cannot have been sold, so those buys come last. Your
-history says where the coins went. Until it has been read, no signal for that coin is carried out.
+When you own less of a coin than the open longs say, Binance is right and the oldest longs are reduced.
+Coins that wait in a stop-loss or take-profit cannot have been sold, so those longs come last. Your
+history says where the coins went. Until it has been read, no signal for that coin is carried out. A
+short does not own any coins, so nothing of it can be missing.
 
 - **You sold them by hand:** the price of that sale counts.
 - **They went into fees**, for example when fees are paid in BNB: they leave at the current price.
@@ -107,7 +110,8 @@ history says where the coins went. Until it has been read, no signal for that co
   switch it on again.
 
 **After a reset of Demo Trading**, Binance knows none of the bot's orders and coins any more. "Start
-again" on the Portfolio page also ends its open buys, at their cost. The bot has to be stopped for it.
+again" on the Portfolio page also ends its open positions, without a gain or a loss. The bot has to be
+stopped for it.
 
 ## Strategy files
 

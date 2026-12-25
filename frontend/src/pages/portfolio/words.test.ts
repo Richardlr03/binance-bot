@@ -3,7 +3,7 @@ import type { Holding, OpenOrder } from "../../api/portfolio";
 import { readForm } from "./ByHand";
 import { signed, verdict } from "./Check";
 import { pairs, period } from "./Gaps";
-import { averageCost, whereItIs } from "./Holdings";
+import { averageCost, soldByShorts, whereItIs } from "./Holdings";
 import { kind, price } from "./OpenOrders";
 
 it("shows a sign for every difference, however small", () => {
@@ -65,6 +65,8 @@ it("says where a coin is", () => {
     value: null,
     cost: null,
     unrealised: null,
+    in_shorts: null,
+    shorts_entry: null,
   };
   expect(whereItIs(holding)).toBe("Spot 0.5 (0.1 in open orders), Simple Earn 2");
   expect(whereItIs({ ...holding, in_orders: "0", spot: "0" })).toBe("Simple Earn 2");
@@ -73,16 +75,30 @@ it("says where a coin is", () => {
   expect(whereItIs({ ...holding, earn: "0", in_orders: "0E-18" })).toBe("");
 });
 
-it("says what one coin cost on average", () => {
-  expect(averageCost({ cost: "3000", total: "0.05" })).toBe("60000");
-  expect(averageCost({ cost: "1", total: "8" })).toBe("0.125");
-  expect(averageCost({ cost: null, total: "0.05" })).toBeNull();
-  expect(averageCost({ cost: "0", total: "4" })).toBeNull();
+it("shows what one coin cost", () => {
+  const none = { in_shorts: "0", shorts_entry: "0" };
+  expect(averageCost({ cost: "3000", total: "0.05", ...none })).toBe("60000");
+  expect(averageCost({ cost: "1", total: "8", ...none })).toBe("0.125");
+  expect(averageCost({ cost: "0", total: "4", ...none })).toBeNull();
+  const unknown = { in_shorts: null, shorts_entry: null };
+  expect(averageCost({ cost: null, total: "0.05", ...unknown })).toBeNull();
+});
+
+it("does not let an open short change what a coin cost", () => {
+  // 0.1 BTC for 5,000 USDT, of which a short sold 0.05 for 2,450 USDT.
+  const holding = { cost: "2550", in_shorts: "0.05", shorts_entry: "2450" };
+  expect(averageCost({ ...holding, total: "0.05" })).toBe("50000");
+  expect(soldByShorts(holding)).toEqual([
+    "0.05 more is sold by open shorts",
+    "The 2,450.00 USDT they got is taken off the cost",
+  ]);
+  expect(soldByShorts({ in_shorts: "0", shorts_entry: "0" })).toEqual([]);
 });
 
 it("puts Binance's names for orders into words", () => {
   expect(kind({ side: "BUY", type: "LIMIT" })).toBe("Buy, limit");
   expect(kind({ side: "SELL", type: "STOP_LOSS_LIMIT" })).toBe("Sell, stop loss limit");
+  expect(kind({ side: "SELL", type: "LIMIT_MAKER" })).toBe("Sell, limit");
   const order = { price: "90000.000000000000000000", stop_price: "0" } as OpenOrder;
   expect(price(order)).toBe("90,000.00");
   expect(price({ ...order, stop_price: "95000" })).toBe("90,000.00, stop at 95,000.00");

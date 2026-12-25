@@ -17,8 +17,8 @@ from app.core import audit
 from app.core.forms import WrongValues, read_number
 from app.engine.models import (
     UNFINISHED,
-    Buy,
     OrderRecord,
+    Position,
     StrategyFile,
     StrategyPair,
     StrategyRecord,
@@ -130,7 +130,7 @@ def activate(db: Session, now: datetime, actor: str, strategy_id: int) -> None:
 
 
 def pause(db: Session, now: datetime, actor: str, strategy_id: int) -> None:
-    """Its open buys keep their stop-loss and take-profit."""
+    """Its open positions keep their stop-loss and take-profit."""
     lock_state(db)
     strategy = _find(db, strategy_id)
     if strategy.status == "active":
@@ -144,8 +144,8 @@ def archive(db: Session, now: datetime, actor: str, strategy_id: int) -> None:
     strategy = _find(db, strategy_id)
     if _has_something_open(db, strategy.id):
         raise NotNow(
-            "This strategy still has open buys. Pause it if it should stop trading, and delete it "
-            "once they are sold."
+            "This strategy still has open positions. Pause it if it should stop trading, and "
+            "delete it once they are closed."
         )
     strategy.status, strategy.archived_at = "archived", now
     _record(db, now, actor, strategy, "Strategy deleted")
@@ -259,8 +259,8 @@ def _check_pairs(
     for symbol in sorted(known - set(symbols)):
         if strategy and _has_something_open(db, strategy.id, symbol):
             return {
-                "pairs": f"There is an open buy of {coin_of(symbol)}. Switch {symbol} off instead "
-                "of removing it, and remove it once that is sold."
+                "pairs": f"There is an open position in {coin_of(symbol)}. Switch {symbol} off "
+                "instead of removing it, and remove it once that is closed."
             }
     return {}
 
@@ -285,13 +285,16 @@ def _require_trading(db: Session, symbols: Sequence[str]) -> None:
 
 
 def _has_something_open(db: Session, strategy_id: int, symbol: str | None = None) -> bool:
-    buys = select(Buy.id).where(Buy.strategy_id == strategy_id, Buy.closed_at.is_(None))
+    positions = select(Position.id).where(
+        Position.strategy_id == strategy_id, Position.closed_at.is_(None)
+    )
     orders = select(OrderRecord.id).where(
         OrderRecord.strategy_id == strategy_id, OrderRecord.status.in_(UNFINISHED)
     )
     if symbol is not None:
-        buys, orders = buys.where(Buy.symbol == symbol), orders.where(OrderRecord.symbol == symbol)
-    return any(db.scalar(query.limit(1)) is not None for query in (buys, orders))
+        positions = positions.where(Position.symbol == symbol)
+        orders = orders.where(OrderRecord.symbol == symbol)
+    return any(db.scalar(query.limit(1)) is not None for query in (positions, orders))
 
 
 # --- Saving ---

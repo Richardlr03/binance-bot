@@ -17,12 +17,13 @@ MOST_INDICATORS = 50
 
 snapshots = TypeAdapter(Snapshot)
 needs = TypeAdapter(DataNeeded)
-signals = TypeAdapter(Signal)
+signals = TypeAdapter(tuple[Signal, ...])
 
 
 @dataclass(frozen=True)
 class Answer:
-    signal: Signal
+    # At least one, in the order in which they are carried out.
+    signals: tuple[Signal, ...]
     # Packed, ready to be saved.
     memory: dict[str, Any]
 

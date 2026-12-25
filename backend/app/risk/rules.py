@@ -20,7 +20,7 @@ _NOT_OURS = {
     "MAX_NUM_ORDER_AMENDS",
     "TRAILING_DELTA",
 }
-# The kinds of orders that the bot places, apart from its buys and sales.
+# The kinds of orders that wait on Binance for the bot. All others are carried out at once.
 _WAITING = {"STOP_LOSS", "LIMIT_MAKER"}
 
 
@@ -64,6 +64,10 @@ class PairRules:
         """A quantity that Binance accepts, and never more than was asked for."""
         return _to_multiple(quantity, self.step, ROUND_FLOOR)
 
+    def round_up(self, quantity: Decimal) -> Decimal:
+        """A quantity that Binance accepts, and never less than was asked for."""
+        return _to_multiple(quantity, self.step, ROUND_CEILING)
+
     def price_down(self, price: Decimal) -> Decimal:
         return _to_multiple(price, self.tick, ROUND_FLOOR)
 
@@ -74,8 +78,12 @@ class PairRules:
         """For a price that is a multiple of the tick already."""
         return price > 0 and self.lowest_price <= price <= (self.highest_price or price)
 
-    def can_sell(self, quantity: Decimal, price: Decimal) -> bool:
-        """Whether this is enough for an order. Smaller leftovers cannot be sold."""
+    def smallest_order(self, price: Decimal) -> Decimal:
+        """The fewest coins that Binance takes an order for at this price."""
+        return self.round_up(max(self.smallest_quantity, self.smallest_value / price))
+
+    def is_enough(self, quantity: Decimal, price: Decimal) -> bool:
+        """Whether Binance takes an order this small. Smaller leftovers cannot be traded."""
         quantity = self.round_down(quantity)
         return (
             quantity > 0
@@ -110,7 +118,7 @@ def read_rules(symbol: str, coin: str, status: str, kept: Mapping[str, Any]) -> 
     market_lot = found.get("MARKET_LOT_SIZE")
     largest = positive(lot, "maxQty")
     if market_lot is not None and (at_market := positive(market_lot, "maxQty")) > 0:
-        # A stop-loss sells at the market price, so all of it has to fit into one such order.
+        # A stop-loss trades at the market price, so all of it has to fit into one such order.
         largest = min(largest, at_market)
     value = found.get("NOTIONAL") or _one(found, "MIN_NOTIONAL")
     order_types = kept.get("orderTypes")

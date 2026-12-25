@@ -52,11 +52,17 @@ def test_transactions(signed_in: TestClient, me: Customer) -> None:
     assert [(row["asset"], row["amount"], row["role"]) for row in deposit["amounts"]] == [
         ("EUR", "5000", "received")
     ]
+    assert (deposit["coin"], deposit["price_in"]) == ("EUR", "USDT")
     # Buying does not make a profit, and selling does.
     trades = ask(signed_in, type="trade")["rows"]
-    assert [row["symbol"] for row in trades] == [
-        "币安人生USDT", "OLDUSDT", "ETHBTC", "BTCUSDT", "BTCUSDT",
-    ]  # fmt: skip
+    assert [(row["type"], row["coin"], row["price"], row["price_in"]) for row in trades] == [
+        ("buy", "币安人生", "0.0001", "USDT"),
+        ("buy", "OLD", "0.123456", "USDT"),
+        ("buy", "ETH", "0.05", "BTC"),
+        ("sell", "BTC", "31000", "USDT"),
+        ("buy", "BTC", "30000.1", "USDT"),
+    ]
+    assert [ask(signed_in, type=side)["total"] for side in ("buy", "sell")] == [4, 1]
     sold, bought = trades[3], trades[4]
     assert bought["profit"] is None
     # 0.1 BTC had cost 3000.01 and a fee of 0.0075 BNB.
@@ -79,11 +85,12 @@ def test_transactions(signed_in: TestClient, me: Customer) -> None:
     assert abs(sum(fees, D(0)) - D(today["fees_paid"]) - D(today["withdrawal_fees"])) < D("1e-6")
 
     # Only the whole number of an order finds it, because parts of it are in many others.
-    assert [row["id"] for row in ask(signed_in, search=sold["order_id"])["rows"]] == [sold["id"]]
-    assert ask(signed_in, search=sold["order_id"][:1])["total"] == 0
+    [number] = [row["order_id"] for row in ask(signed_in, "orders", side="SELL")["rows"][1:]]
+    assert [row["id"] for row in ask(signed_in, search=number)["rows"]] == [sold["id"]]
+    assert ask(signed_in, search=number[:1])["total"] == 0
 
     offered = signed_in.get("/api/transactions/choices").json()
-    assert offered["types"][0] == {"type": "trade", "count": 5}
+    assert {row["type"]: row["count"] for row in offered["types"]}["buy"] == 4
     assert sum(row["count"] for row in offered["types"]) == 24
     assert offered["coins"] == sorted(offered["coins"])
     assert {"AUD", "BTC", "币安人生"} <= set(offered["coins"])
@@ -116,9 +123,9 @@ def test_filters(signed_in: TestClient, me: Customer) -> None:
         ({"type": "withdrawal"}, ["withdrawal"]),
         ({"coin": "NEW"}, ["reward"]),
         ({"coin": "BTC", "type": "convert"}, ["convert"]),
-        ({"search": "币安"}, ["trade"]),
-        ({"search": "ethb"}, ["trade"]),
-        ({"search": "old"}, ["dust", "trade"]),
+        ({"search": "币安"}, ["buy"]),
+        ({"search": "ethb"}, ["buy"]),
+        ({"search": "old"}, ["dust", "buy"]),
         ({"search": "launch"}, ["reward"]),
         ({"search": "%"}, []),
         ({"search": "nothing like it"}, []),
@@ -226,7 +233,24 @@ def test_an_order_in_many_trades(
     owner.figures()
     row = ask(signed_in, "orders", side="SELL")["rows"][0]
     assert (row["average_price"], row["value"], row["fees"]) == ("50900", "2036", "1.5")
+    assert (row["coin"], row["price_in"]) == ("BTC", "USDT")
     assert D(row["profit"]) == 2036 - D("1.5") - 400 - 1500
+
+    # It is one transaction too, with the same figures.
+    sales = ask(signed_in, type="sell")
+    [sale] = sales["rows"]
+    assert (sale["price"], sale["profit"], sales["fees"]) == ("50900", row["profit"], "1.5")
+    assert [(part["role"], part["asset"], part["amount"]) for part in sale["amounts"]] == [
+        ("given", "BTC", "-0.04"),
+        ("received", "USDT", "2036"),
+        ("fee", "USDT", "-1.5"),
+    ]
+    # When a part of it matches, all of it is shown. It belongs to the day on which it ended.
+    today = f"{clock.now:%Y-%m-%d}T00:00Z"
+    for filters in ({"search": first["orderId"]}, {"search": first["id"]}, {"since": today}):
+        assert ask(signed_in, **filters)["rows"] == [sale], filters
+    assert ask(signed_in, until=today, type="sell")["total"] == 0
+    assert ask(signed_in)["total"] == 4
 
     shown = signed_in.get("/api/analytics").json()
     assert (shown["change"]["trades"], shown["trades"]["closed"]) == (3, 1)

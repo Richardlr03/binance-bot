@@ -60,11 +60,16 @@ class Held:
     # Empty when Binance has no price for it. Then it counts as nothing.
     price: Decimal | None
     value: Decimal
+    # Without what open shorts got for the coins that they sold.
     cost: Decimal
     share: Decimal
+    # How many coins that is, and how much they got. They are not in the quantity.
+    in_shorts: Decimal = NOTHING
+    shorts_entry: Decimal = NOTHING
 
     @property
     def unrealised(self) -> Decimal:
+        """Also what the open shorts would win or lose."""
         return self.value - self.cost
 
 
@@ -108,6 +113,8 @@ def latest(db: Session, account: ExchangeAccount) -> Latest | None:
             values[row.asset],
             row.cost,
             values[row.asset] / value if value else NOTHING,
+            row.in_shorts,
+            row.shorts_entry,
         )
         for row in held
     ]
@@ -380,7 +387,17 @@ def coin_over_time(
     )
     # What its share was does not matter here.
     held = {
-        row.day: Held(asset, row.quantity, row.price, row.value, row.cost, NOTHING) for row in rows
+        row.day: Held(
+            asset,
+            row.quantity,
+            row.price,
+            row.value,
+            row.cost,
+            NOTHING,
+            row.in_shorts,
+            row.shorts_entry,
+        )
+        for row in rows
     }
     none = Held(asset, NOTHING, None, NOTHING, NOTHING, NOTHING)
     held[now.day.day] = next((coin for coin in now.coins if coin.asset == asset), none)

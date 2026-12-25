@@ -28,10 +28,15 @@ export interface Holding {
   /** Null when Binance has no price for it. It then counts as nothing. */
   price: string | null;
   value: string;
+  /** Without what open shorts got for the coins that they sold. */
   cost: string;
+  /** Also of the open shorts. */
   unrealised: string;
   /** Part of the portfolio, so 0.4 is 40%. */
   share: string;
+  /** How many coins they sold and will buy back, and how much they got. */
+  in_shorts: string;
+  shorts_entry: string;
 }
 
 /** Something that the figures need and that nobody has. */

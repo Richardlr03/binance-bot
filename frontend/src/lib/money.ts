@@ -28,6 +28,13 @@ export function formatQuantity(value: string, minDecimals = 0): string {
   return exact.isNegative() && !exact.isZero() ? MINUS + text : text;
 }
 
+/** Rounded to cents, but what would round to nothing keeps its first two digits. */
+export function formatUsdt(value: string): string {
+  const exact = new Exact(value);
+  if (exact.isZero() || !exact.toDecimalPlaces(2).isZero()) return formatMoney(value);
+  return formatQuantity(exact.toSignificantDigits(2).toFixed());
+}
+
 /** With six digits, because 5,000 coins at 1.00102 are not worth the same as at 1.00. */
 export function formatPrice(value: string): string {
   const exact = new Exact(value);

@@ -22,7 +22,7 @@ type LimitName = Literal[
 class Limits:
     """Shares are fractions: 0.2 is 20 %."""
 
-    # Of the free balance.
+    # Of the free balance: of the USDT for a long, and of the coins for a short.
     allocation_per_trade: Decimal
     # Of the equity, as the next two.
     max_per_coin: Decimal
@@ -38,7 +38,7 @@ class Limits:
     max_slippage: Decimal
     default_stop_loss: Decimal | None = None
     default_take_profit: Decimal | None = None
-    # Per coin, how many are never sold.
+    # Per coin, how many of your own a short never sells.
     protected: Mapping[str, Decimal] = field(default_factory=dict)
 
     def tightened(self, own: Mapping[str, Any]) -> "Limits":

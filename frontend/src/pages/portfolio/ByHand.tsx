@@ -17,7 +17,7 @@ import { signed } from "./Check";
 const TYPES: Record<EntryType, { name: string; comesIn: boolean; goesOut: boolean }> = {
   deposit: { name: "Coins came in", comesIn: true, goesOut: false },
   withdrawal: { name: "Coins went out", comesIn: false, goesOut: true },
-  reward: { name: "A reward", comesIn: true, goesOut: false },
+  reward: { name: "Interest or an airdrop", comesIn: true, goesOut: false },
   convert: { name: "One coin became another", comesIn: true, goesOut: true },
 };
 

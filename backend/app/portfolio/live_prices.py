@@ -14,7 +14,6 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 import httpx2
-from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 from app.binance.client import Binance
@@ -24,7 +23,7 @@ from app.binance.stream import NextPrice, prices_of
 from app.core.db import Database
 from app.core.settings import AccountKind
 from app.portfolio.connection import current_credential
-from app.portfolio.models import Balance
+from app.portfolio.figures import coins_that_count
 from app.portfolio.price_reader import PriceReader
 from app.portfolio.prices import Markets, Route, open_markets, save_current, update_current, worth
 from app.portfolio.sync import RunStopped
@@ -154,8 +153,7 @@ class LivePrices:
             credential = current_credential(db, self._kind)
             if credential is None or credential.account_id is None:
                 return None
-            mine = Balance.account_id == credential.account_id
-            return open_markets(db), db.scalars(select(Balance.asset).where(mine)).all()
+            return open_markets(db), coins_that_count(db, credential.account_id)
 
     # --- Listening ---
 

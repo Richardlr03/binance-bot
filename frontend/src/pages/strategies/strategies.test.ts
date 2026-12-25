@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { SettingField, StrategyFile } from "../../api/strategies";
-import { read } from "./PairPicker";
+import { forShorts, read } from "./PairPicker";
 import { rangeOf, readForm } from "./StrategyForm";
 import { readRuns } from "./search";
 
@@ -73,6 +73,14 @@ it("finds a pair by its name or its coin", () => {
   expect(read("BTC/USDT", pairs)).toBe("BTCUSDT");
   expect(read("bt", pairs)).toBeUndefined();
   expect(read("", pairs)).toBeUndefined();
+});
+
+it("says how many of your coins shorts can sell", () => {
+  const coins = { coins_for_shorts: { BTCUSDT: "0.0001998", ETHUSDT: "2.5" } };
+  expect(forShorts(["BTCUSDT"], coins)).toBe("Shorts can sell at most 0.0001998 BTC of yours now.");
+  expect(forShorts(["BTCUSDT", "ETHUSDT", "SOLUSDT"], coins)).toBe(
+    "Shorts can sell at most 0.0001998 BTC, 2.5 ETH and 0 SOL of yours now. Without coins, only longs can open.",
+  );
 });
 
 it("reads which runs to show from the address", () => {

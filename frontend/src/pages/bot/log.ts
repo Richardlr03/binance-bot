@@ -1,6 +1,6 @@
-import type { LogEntry, Purpose, SignalKind } from "../../api/bot";
+import type { LogEntry } from "../../api/bot";
 import { formatMoney, formatQuantity } from "../../lib/money";
-import { LIMITS, PURPOSES, SIGNALS } from "./words";
+import { LIMITS } from "./words";
 
 type Details = LogEntry["details"];
 
@@ -26,11 +26,11 @@ export function explain(details: Details): string {
     USDT,
     ...rest
   } = details;
-  const kind = purpose ? PURPOSES[purpose as Purpose] : signal ? SIGNALS[signal as SignalKind] : "";
-  const what = [kind, pair].filter(Boolean).join(" ");
+  // Such as "stop-loss of a long" and "open short".
+  const what = [purpose ?? signal, pair].filter(Boolean).join(purpose ? ", " : " ");
   const facts = purpose
-    ? [`${what}, ${amountOf(`${quantity}`, `${wanted}`, `${USDT}`)}`]
-    : [what, quantity ? `Quantity: ${formatQuantity(`${quantity}`)}` : ""];
+    ? [`${sentence(what)}, ${amountOf(`${quantity}`, `${wanted}`, `${USDT}`)}`]
+    : [sentence(what), quantity ? `Quantity: ${formatQuantity(`${quantity}`)}` : ""];
   return [...facts, ...Object.entries(rest).map(([name, fact]) => tell(name, fact))]
     .filter((fact) => fact !== "")
     .join(". ");
@@ -59,8 +59,11 @@ function tell(name: string, fact: unknown): string {
 function nameOf(name: string): string {
   const [kind, own] = name.split(": ", 2);
   if (kind === "own limit" && own) return `Own limit, ${(NAMES[own] ?? own).toLowerCase()}`;
-  const plain = kind === "setting" && own ? own : (NAMES[name] ?? name);
-  return plain.charAt(0).toUpperCase() + plain.slice(1);
+  return sentence(kind === "setting" && own ? own : (NAMES[name] ?? name));
+}
+
+function sentence(words: string): string {
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 function isChange(fact: unknown): fact is { before: unknown; after: unknown } {

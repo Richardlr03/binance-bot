@@ -5,13 +5,15 @@ import { formatMoney, formatPrice, formatQuantity } from "../../lib/money";
 const DIRECTIONS: Record<string, string> = {
   "Maximum daily loss": "Less than",
   "Stop-loss below the price": "Below",
+  "Stop-loss above the price": "Above",
   "Take-profit above the price": "Above",
-  "Protected amount is there": "At least",
-  "Protected amount": "At least",
+  "Take-profit below the price": "Below",
+  "Binance's lowest price": "At least",
+  "Binance's lowest price for a take-profit": "At least",
   "Binance's smallest order": "At least",
   "Large enough to be sold again": "At least",
+  "Large enough to be bought back": "At least",
   "Large enough for its stop-loss": "At least",
-  "Buys to close are still open": "Asked for",
 };
 
 /** "At most 1,200.00 USDT". Nothing when a rule has no figure. */

@@ -3,7 +3,7 @@ import { Unknown } from "../../ui/Sum";
 
 /** How many of the closed trades brought something, and of how many. */
 export function WinRate({ of }: { of: { closed: number; win_rate: string | null } }) {
-  if (of.win_rate === null) return <Unknown meaning="No trade sold it" />;
+  if (of.win_rate === null) return <Unknown meaning="Nothing was closed" />;
   return (
     <>
       {formatPercent(of.win_rate, { decimals: 0 })}{" "}

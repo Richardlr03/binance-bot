@@ -4,7 +4,8 @@ A change of the history only notes that the figures are out of date. The sync pr
 them out again, because that can need prices from Binance. Until then the old ones stay.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -16,6 +17,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlalchemy.orm import Session
 
 from app.core.models import Base
+from app.engine.models import Fill, Position, PositionClose
 from app.portfolio.models import (
     Balance,
     BalanceDifference,
@@ -26,11 +28,13 @@ from app.portfolio.models import (
     Lot,
     LotDisposal,
     PortfolioSnapshot,
+    RawRecord,
     Role,
     SnapshotAsset,
     Transaction,
 )
-from app.portfolio.profit import Amount, LedgerEvent, Results
+from app.portfolio.profit import Amount, LedgerEvent, PositionTrade, Results
+from app.risk.rules import coin_of
 
 RESULTS = (Lot, LotDisposal, PortfolioSnapshot, SnapshotAsset, FigureGap)
 DECIMALS = 18
@@ -45,12 +49,13 @@ class History:
     # When the balances were read. Empty before the first sync.
     until: datetime | None
     events: list[LedgerEvent]
-    # The coins that you had at that moment.
+    # The coins that need a price now.
     coins: set[str]
 
 
 def outdate(db: Session, account_id: int) -> None:
-    """Do this before changing the history, so that two programs never wait for each other."""
+    """Do this before changing the history, so that two programs never wait for each other. The
+    engine does it after booking the trades of a position, because these count for that position."""
     _keep_account(db, account_id)
     statement = insert(Figures).values(account_id=account_id, wanted=1)
     db.execute(
@@ -72,6 +77,19 @@ def clear(db: Session, account_id: int) -> None:
     )
 
 
+def coins_that_count(db: Session, account_id: int) -> set[str]:
+    """The coins that you have, and those that open shorts sold and will buy back."""
+    owned = db.scalars(select(Balance.asset).where(Balance.account_id == account_id))
+    sold = db.scalars(
+        select(Position.symbol).where(
+            Position.account_id == account_id,
+            Position.side == "short",
+            Position.closed_at.is_(None),
+        )
+    )
+    return {*owned, *map(coin_of, sold)}
+
+
 def load_history(db: Session, account_id: int) -> History | None:
     """None when the figures are up to date."""
     state = db.get(Figures, account_id)
@@ -80,15 +98,18 @@ def load_history(db: Session, account_id: int) -> History | None:
     until = db.get_one(ExchangeAccount, account_id).updated_at
     if until is None:
         return History(state.wanted, None, [], set())
-    owned = select(Balance.asset).where(Balance.account_id == account_id)
-    events = [*_transactions(db, account_id, until), *_differences(db, account_id)]
+    events = [*_transactions(db, account_id, until)]
+    # Others were opened before your history started again.
+    opened = {trade.position for event in events for trade in event.positions if trade.opened}
+    events += [*_ends(db, opened, until), *_differences(db, account_id)]
     # Keeps the order of everything that happened at the same moment.
     events.sort(key=lambda event: event.occurred_at)
-    return History(state.wanted, until, events, {*db.scalars(owned)})
+    return History(state.wanted, until, events, coins_that_count(db, account_id))
 
 
 def _transactions(db: Session, account_id: int, until: datetime) -> Iterable[LedgerEvent]:
     """What happened later is left out, because the balances do not include it yet."""
+    by_bot = _position_trades(db, account_id)
     rows = db.execute(
         select(
             Transaction.id,
@@ -96,12 +117,14 @@ def _transactions(db: Session, account_id: int, until: datetime) -> Iterable[Led
             Transaction.occurred_at,
             Transaction.symbol,
             Transaction.order_id,
+            RawRecord.binance_id,
             LedgerEntry.id,
             LedgerEntry.asset,
             LedgerEntry.amount,
             LedgerEntry.role,
         )
         .join(LedgerEntry, LedgerEntry.transaction_id == Transaction.id)
+        .outerjoin(RawRecord, RawRecord.id == Transaction.raw_record_id)
         .where(Transaction.account_id == account_id, Transaction.occurred_at <= until)
         .order_by(
             Transaction.occurred_at,
@@ -111,12 +134,49 @@ def _transactions(db: Session, account_id: int, until: datetime) -> Iterable[Led
             LedgerEntry.id,
         )
     )
-    for transaction, entries in groupby(rows, key=lambda row: tuple(row[:5])):
-        number, kind, occurred_at, symbol, order_id = transaction
+    for transaction, entries in groupby(rows, key=lambda row: tuple(row[:6])):
+        number, kind, occurred_at, symbol, order_id, trade = transaction
         amounts = tuple(
             Amount(asset, amount, role, entry_id) for *_, entry_id, asset, amount, role in entries
         )
-        yield LedgerEvent(kind, occurred_at, amounts, number, symbol, order_id)
+        positions = tuple(by_bot.get((symbol, trade), ())) if kind == "trade" else ()
+        yield LedgerEvent(kind, occurred_at, amounts, number, symbol, order_id, positions)
+
+
+def _position_trades(
+    db: Session, account_id: int
+) -> Mapping[tuple[str, str], Sequence[PositionTrade]]:
+    """What the trades of the bot did with its positions, by the pair and Binance's number of the
+    trade. Also your own trades that sold the coins of a long."""
+    found: dict[tuple[str, str], list[PositionTrade]] = defaultdict(list)
+    trade = Fill.symbol, Fill.binance_trade_id, Position.id
+    mine = Fill.account_id == account_id
+    opened = (
+        select(*trade, Fill.quantity).join(Position, Position.order_id == Fill.order_id).where(mine)
+    )
+    closed = (
+        select(*trade, PositionClose.quantity)
+        .join(PositionClose, PositionClose.fill_id == Fill.id)
+        .join(Position, Position.id == PositionClose.position_id)
+        .where(mine)
+    )
+    for query, is_opening in ((opened, True), (closed, False)):
+        for symbol, number, position, quantity in db.execute(query):
+            found[symbol, str(number)].append(PositionTrade(position, is_opening, quantity))
+    return found
+
+
+def _ends(db: Session, positions: Collection[int], until: datetime) -> Iterable[LedgerEvent]:
+    """After its last trade, a position can have a rest that is too small for another one."""
+    rows = db.execute(
+        select(Position.id, Position.symbol, Position.closed_at)
+        .where(Position.id.in_(positions), Position.closed_at <= until)
+        .order_by(Position.id)
+    )
+    for number, symbol, closed_at in rows:
+        if closed_at is not None:
+            ended = PositionTrade(number, opened=False, quantity=Decimal(0))
+            yield LedgerEvent("position closed", closed_at, (), symbol=symbol, positions=(ended,))
 
 
 def _differences(db: Session, account_id: int) -> Iterable[LedgerEvent]:
@@ -245,13 +305,15 @@ def _rows(results: Results) -> Mapping[type[Base], list[dict[str, Any]]]:
             {
                 "day": day.day,
                 "asset": asset,
-                "quantity": position.quantity,
-                "price": position.price,
-                "value": position.value,
-                "cost": position.cost,
+                "quantity": holding.quantity,
+                "price": holding.price,
+                "value": holding.value,
+                "cost": holding.cost,
+                "in_shorts": holding.in_shorts,
+                "shorts_entry": holding.shorts_entry,
             }
             for day in results.days
-            for asset, position in day.positions.items()
+            for asset, holding in day.holdings.items()
         ],
         FigureGap: [
             {

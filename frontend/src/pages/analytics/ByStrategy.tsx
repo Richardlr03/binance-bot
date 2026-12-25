@@ -7,6 +7,7 @@ import {
   type StrategyResult,
   strategyResultsQuery,
 } from "../../api/analytics";
+import type { PositionSide } from "../../api/bot";
 import { formatDay } from "../../lib/dates";
 import { formatAxis, formatMoney } from "../../lib/money";
 import { Pane } from "../../shell/Frame";
@@ -18,10 +19,12 @@ import { type Figure, Readout, say } from "../../ui/Readout";
 import { type Column, Line, Table } from "../../ui/Table";
 import { To } from "../NothingYet";
 import { barNames } from "./periods";
-import { everyDay } from "./strategyDays";
+import { everyDay, type ResultRow, rowsOf } from "./strategyDays";
 import { WinRate } from "./WinRate";
 
 const BarChart = lazy(() => import("../../charts/BarChart"));
+
+const SIDES: Record<PositionSide, string> = { long: "Longs", short: "Shorts" };
 
 /** What each strategy brought in the period, and one of them day by day. */
 export function ByStrategy({ span, version }: { span: Span; version: string }) {
@@ -38,7 +41,7 @@ export function ByStrategy({ span, version }: { span: Span; version: string }) {
         <Failure error={error} />
         {results?.length === 0 ? (
           <p className="max-w-prose text-muted">
-            No strategy held or traded anything in this period. What each one does now is on the{" "}
+            No strategy had anything open in this period. What each one does now is on the{" "}
             <To page="/bot">Trading bot page</To>.
           </p>
         ) : null}
@@ -53,14 +56,14 @@ export function ByStrategy({ span, version }: { span: Span; version: string }) {
   );
 }
 
-const COLUMNS: Column<StrategyResult>[] = [
+const COLUMNS: Column<ResultRow>[] = [
   { name: "Strategy", show: (row) => <Name of={row} /> },
-  { name: "Realised", show: ({ realised }) => <Change value={realised} /> },
-  { name: "Unrealised", show: ({ unrealised }) => <Change value={unrealised} /> },
-  { name: "Profit", show: ({ result }) => <Change value={result} /> },
-  { name: "Fees", from: "xl", show: ({ fees }) => formatMoney(fees) },
-  { name: "Buys", show: ({ opened }) => opened.toLocaleString("en-US") },
-  { name: "Win rate", show: ({ trades }) => <WinRate of={trades} /> },
+  { name: "Realised", show: ({ results }) => <Change value={results.realised} /> },
+  { name: "Unrealised", show: ({ results }) => <Change value={results.unrealised} /> },
+  { name: "Profit", show: ({ results }) => <Change value={results.result} /> },
+  { name: "Fees", from: "xl", show: ({ results }) => formatMoney(results.fees) },
+  { name: "Opened", show: ({ results }) => results.opened.toLocaleString("en-US") },
+  { name: "Win rate", show: ({ results }) => <WinRate of={results.trades} /> },
 ];
 
 function Results({ results }: { results: StrategyResult[] }) {
@@ -68,28 +71,46 @@ function Results({ results }: { results: StrategyResult[] }) {
     <>
       <Table
         columns={COLUMNS}
-        rows={results}
-        keyOf={({ strategy_id: id }) => id}
+        rows={rowsOf(results)}
+        keyOf={({ key }) => key}
         narrow={(row) => (
           <>
-            <Line left={<Name of={row} />} right={<Change value={row.result} />} />
-            <p className="text-small text-muted">
-              Realised {formatMoney(row.realised, { signed: true })}, unrealised{" "}
-              {formatMoney(row.unrealised, { signed: true })}, fees {formatMoney(row.fees)}
+            <Line left={<Name of={row} />} right={<Change value={row.results.result} />} />
+            <p className={`text-small text-muted ${row.side ? "pl-4" : ""}`}>
+              Realised {formatMoney(row.results.realised, { signed: true })}, unrealised{" "}
+              {formatMoney(row.results.unrealised, { signed: true })}, fees{" "}
+              {formatMoney(row.results.fees)}
             </p>
           </>
         )}
       />
       <p className="max-w-prose pt-3 text-small text-muted">
-        This is the result of the buys of each strategy, after fees. Coins that you bought yourself
-        are not in it, also when a strategy sold them. The win rate counts buys that were closed.
+        Every long and every short counts on its own, after fees. A short never closes a long. What
+        your own coins won or lost is not in here. The win rate counts positions that were closed.
       </p>
     </>
   );
 }
 
-function Name({ of: { strategy_id: id, name, deleted } }: { of: StrategyResult }) {
-  if (deleted) {
+function Name({ of: { strategy, side } }: { of: ResultRow }) {
+  if (side) return <span className="pl-4 font-normal text-muted">{SIDES[side]}</span>;
+  const { strategy_id: id, name, deleted, sides } = strategy;
+  // Without the two rows below it, it says here which one it had.
+  const only = sides.length === 1 ? sides[0]?.side : undefined;
+  return (
+    <>
+      <StrategyName id={id} name={name} isDeleted={deleted} />
+      {only ? (
+        <span className="block text-small font-normal text-muted">
+          Only {SIDES[only].toLowerCase()}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+function StrategyName({ id, name, isDeleted }: { id: number; name: string; isDeleted: boolean }) {
+  if (isDeleted) {
     return (
       <span className="font-medium whitespace-normal">
         {name} <span className="font-normal text-muted">(deleted)</span>
@@ -109,10 +130,13 @@ function Name({ of: { strategy_id: id, name, deleted } }: { of: StrategyResult }
 
 function OneStrategy({ results }: { results: StrategyResult[] }) {
   const [chosen, setChosen] = useState<number | null>(null);
+  const [side, setSide] = useState<PositionSide | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
   // Until you choose, it is the one that brought the most.
   const strategy = results.find(({ strategy_id: id }) => id === chosen) ?? results[0];
-  const days = useMemo(() => everyDay(strategy?.days ?? []), [strategy]);
+  const rows = useMemo(() => rowsOf(strategy ? [strategy] : []), [strategy]);
+  const row = rows.find((each) => each.side === side) ?? rows[0];
+  const days = useMemo(() => everyDay(row?.results.days ?? []), [row]);
   const values = useMemo(() => days.map(({ result }) => Number(result)), [days]);
   const names = useMemo(() => {
     const dates = days.map(({ day }) => day);
@@ -128,20 +152,36 @@ function OneStrategy({ results }: { results: StrategyResult[] }) {
         <ChartOrTable
           height="h-60"
           controls={
-            <Pick
-              label="Strategy"
-              value={`${strategy.strategy_id}`}
-              onPick={(id) => {
-                setPicked(null);
-                setChosen(Number(id));
-              }}
-            >
-              {results.map(({ strategy_id: id, name }) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </Pick>
+            <>
+              <Pick
+                label="Strategy"
+                value={`${strategy.strategy_id}`}
+                onPick={(id) => {
+                  setPicked(null);
+                  setChosen(Number(id));
+                }}
+              >
+                {results.map(({ strategy_id: id, name }) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </Pick>
+              {rows.length > 1 ? (
+                <Pick
+                  label="Positions"
+                  value={row?.side ?? ""}
+                  onPick={(wanted) => {
+                    setPicked(null);
+                    setSide(wanted === "long" || wanted === "short" ? wanted : null);
+                  }}
+                >
+                  <option value="">All</option>
+                  <option value="long">{SIDES.long}</option>
+                  <option value="short">{SIDES.short}</option>
+                </Pick>
+              ) : null}
+            </>
           }
           readout={
             <div className="pt-3">
@@ -187,6 +227,6 @@ const DAYS: Column<StrategyDay>[] = [
   { name: "Unrealised", from: "sm", show: ({ unrealised }) => <Change value={unrealised} /> },
   { name: "Profit", show: ({ result }) => <Change value={result} /> },
   { name: "Fees", from: "sm", show: ({ fees }) => formatMoney(fees) },
-  { name: "Bought", show: ({ opened }) => opened },
+  { name: "Opened", show: ({ opened }) => opened },
   { name: "Closed", show: ({ closed }) => closed },
 ];

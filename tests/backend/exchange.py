@@ -27,6 +27,12 @@ BOTH = "POST /api/v3/orderList/oco"
 CANCEL = "DELETE /api/v3/order"
 CANCEL_BOTH = "DELETE /api/v3/orderList"
 
+# Why an order that should wait is refused, when the price is there already.
+AT_ONCE = {
+    "STOP_LOSS": "Order would trigger immediately.",
+    "LIMIT_MAKER": "Order would immediately match and take.",
+}
+
 
 @dataclass
 class Book:
@@ -111,6 +117,13 @@ class Exchange(StandIn):
         self.fee = Decimal("0.001")
         # Account numbers that pay their fees in BNB.
         self.pay_in_bnb: set[int] = set()
+        # How much is locked for an order that waits to buy: this share of its highest price.
+        # Binance does not say what it locks for a stop-loss at the market price, or whether it
+        # locks anything. So the bot has to get along with every answer.
+        self.locks = Decimal(1)
+        # What is still locked of that, for each customer and order. Two that belong together
+        # share the same money.
+        self._waits: dict[tuple[int, int], Decimal] = {}
         self._last_list = 0
         self.open_market("BNB", "600")
 
@@ -131,7 +144,7 @@ class Exchange(StandIn):
         self._make_book(symbol, Decimal(price), ask)
         for customer in {id(each): each for each in self.customers.values()}.values():
             for row in list(customer.orders[symbol]):
-                if row["status"] in OPEN and row["side"] == "SELL":
+                if row["status"] in OPEN:
                     self._carry_out_waiting(customer, row, Decimal(price))
 
     def offer(
@@ -166,8 +179,14 @@ class Exchange(StandIn):
     def cancel_by_hand(self, customer: Customer, row: Row) -> None:
         self._end_waiting(customer, row, "CANCELED")
 
+    def buy_by_hand(self, customer: Customer, symbol: str, quantity: str) -> Row:
+        price = f"{self.books[symbol].asks[0][0]:f}"
+        coin = symbol.removesuffix("USDT")
+        fee = f"{Decimal(quantity) * self.fee:.8f}"
+        return customer.trade((coin, "USDT"), "BUY", quantity, price, self.now(), fee=(fee, coin))
+
     def fill_part(self, customer: Customer, row: Row, quantity: str) -> None:
-        """Somebody buys a part of a take-profit, and the rest keeps waiting."""
+        """Somebody takes a part of a take-profit, and the rest keeps waiting."""
         self._end_others(customer, row)
         self._trade(customer, row, Decimal(quantity), Decimal(row["price"]))
         row["status"] = "PARTIALLY_FILLED"
@@ -176,6 +195,7 @@ class Exchange(StandIn):
         """Demo Trading forgets everything and starts with new funds."""
         customer.orders.clear()
         customer.trades.clear()
+        self._waits = {key: usdt for key, usdt in self._waits.items() if key[0] != customer.uid}
         customer.set_funds(**funds)
 
     # --- Answering ---
@@ -301,12 +321,12 @@ class Exchange(StandIn):
 
     def _place_both(self, customer: Customer, params: dict[str, str]) -> Row:
         self._last_list += 1
-        above = params | {"price": params["abovePrice"]}
-        below = params | {"stopPrice": params["belowStopPrice"]}
-        rows = [
-            self._new(customer, below, params["belowClientOrderId"], params["belowType"]),
-            self._new(customer, above, params["aboveClientOrderId"], params["aboveType"]),
-        ]
+        rows = []
+        for half in ("below", "above"):
+            prices = {"price": f"{half}Price", "stopPrice": f"{half}StopPrice"}
+            its_own = {name: params[given] for name, given in prices.items() if given in params}
+            client_id, kind = params[f"{half}ClientOrderId"], params[f"{half}Type"]
+            rows.append(self._new(customer, params | its_own, client_id, kind))
         lists = {
             row["orderListId"]
             for row in customer.orders[params["symbol"]]
@@ -371,8 +391,7 @@ class Exchange(StandIn):
 
     def _check_rules(self, symbol: str, row: Row, others: list[Row]) -> None:
         rules = {rule["filterType"]: rule for rule in self.rules[symbol]}
-        quantity = Decimal(row["origQty"])
-        price = Decimal(row["price"]) or Decimal(row["stopPrice"])
+        quantity, price = Decimal(row["origQty"]), _price_of(row)
         lot, tick = rules["LOT_SIZE"], rules["PRICE_FILTER"]
         if quantity % Decimal(lot["stepSize"]) or not (
             Decimal(lot["minQty"]) <= quantity <= Decimal(lot["maxQty"])
@@ -427,18 +446,33 @@ class Exchange(StandIn):
                 price > limit if row["side"] == "BUY" else price < limit
             )
             quantity = min(wanted, offered)
+            if limit is None and row["side"] == "BUY":
+                quantity = min(quantity, self._affordable(customer, row, price))
             if too_far or quantity <= 0:
                 continue
             self._trade(customer, row, quantity, price)
             levels[number] = price, offered - quantity
             wanted -= quantity
 
+    def _affordable(self, customer: Customer, row: Row, price: Decimal) -> Decimal:
+        """An order at the market price ends when there is no money left."""
+        money = customer.spot["USDT"][0] + self._waits.get(_together(customer, row), ZERO)
+        lot = next(r for r in self.rules[row["symbol"]] if r["filterType"] == "LOT_SIZE")
+        step = Decimal(lot["stepSize"])
+        return max(money, ZERO) / price // step * step
+
     def _trade(self, customer: Customer, row: Row, quantity: Decimal, price: Decimal) -> None:
         """One trade: the balances, the fee and the record."""
         coin, quote, _ = self.pairs[row["symbol"]]
         value, buying = quantity * price, row["side"] == "BUY"
         if buying:
-            customer.spot[quote][0] -= value
+            # What is locked for it first, and then what is free.
+            ours = _together(customer, row)
+            locked = min(value, self._waits.get(ours, ZERO))
+            if locked:
+                self._waits[ours] -= locked
+            customer.spot[quote][1] -= locked
+            customer.spot[quote][0] -= value - locked
             customer.spot[coin][0] += quantity
         else:
             # What waits on Binance is locked.
@@ -478,34 +512,48 @@ class Exchange(StandIn):
 
     def _check_waiting(self, rows: Iterable[Row]) -> None:
         for row in rows:
-            last = self._last(row["symbol"])
-            if row["type"] == "STOP_LOSS" and Decimal(row["stopPrice"]) >= last:
-                raise Refusal(400, -2010, "Order would trigger immediately.")
-            if row["type"] == "LIMIT_MAKER" and Decimal(row["price"]) <= last:
-                raise Refusal(400, -2010, "Order would immediately match and take.")
+            if row["type"] in AT_ONCE and _is_reached(row, self._last(row["symbol"])):
+                raise Refusal(400, -2010, AT_ONCE[row["type"]])
 
     def _wait_with(self, customer: Customer, rows: list[Row]) -> list[Row]:
         self._check_waiting(rows)
-        coin, quantity = self.pairs[rows[0]["symbol"]][0], Decimal(rows[0]["origQty"])
+        first = rows[0]
+        coin, quote, _ = self.pairs[first["symbol"]]
+        # Two that belong together share the same coins, or the same money.
+        amount = Decimal(first["origQty"])
+        if first["side"] == "BUY":
+            coin = quote
+            amount *= max(_price_of(row) for row in rows) * self.locks
         amounts = customer.spot[coin]
-        if amounts[0] < quantity:
+        if amounts[0] < amount:
             raise Refusal(400, -2010, "Account has insufficient balance for requested action.")
-        # Two that belong together share the same coins.
-        amounts[0], amounts[1] = amounts[0] - quantity, amounts[1] + quantity
-        customer.orders[rows[0]["symbol"]].extend(rows)
+        amounts[0], amounts[1] = amounts[0] - amount, amounts[1] + amount
+        if first["side"] == "BUY":
+            self._waits[_together(customer, first)] = amount
+        customer.orders[first["symbol"]].extend(rows)
         return rows
 
     def _carry_out_waiting(self, customer: Customer, row: Row, price: Decimal) -> None:
-        left = Decimal(row["origQty"]) - Decimal(row["executedQty"])
-        if row["type"] == "STOP_LOSS" and price <= Decimal(row["stopPrice"]):
-            self._end_others(customer, row)
-            self._take(customer, row, left, self.books[row["symbol"]].bids, None)
-        elif row["type"] == "LIMIT_MAKER" and price >= Decimal(row["price"]):
-            self._end_others(customer, row)
-            self._trade(customer, row, left, Decimal(row["price"]))
-        else:
+        if row["type"] not in AT_ONCE or not _is_reached(row, price):
             return
-        row["status"] = "FILLED"
+        left = Decimal(row["origQty"]) - Decimal(row["executedQty"])
+        self._end_others(customer, row)
+        if row["type"] == "STOP_LOSS":
+            book = self.books[row["symbol"]]
+            self._take(customer, row, left, book.asks if row["side"] == "BUY" else book.bids, None)
+        else:
+            self._trade(customer, row, left, Decimal(row["price"]))
+        if Decimal(row["executedQty"]) == Decimal(row["origQty"]):
+            row["status"] = "FILLED"
+            self._unlock(customer, row)
+        else:
+            self._end_waiting(customer, row, "EXPIRED")
+
+    def _unlock(self, customer: Customer, row: Row) -> None:
+        """What an order did not need of the money that waited with it."""
+        rest = self._waits.pop(_together(customer, row), ZERO)
+        amounts = customer.spot[self.pairs[row["symbol"]][1]]
+        amounts[0], amounts[1] = amounts[0] + rest, amounts[1] - rest
 
     def _end_others(self, customer: Customer, row: Row) -> None:
         """The other one of the two ends as soon as this one begins to fill."""
@@ -515,9 +563,12 @@ class Exchange(StandIn):
 
     def _end_waiting(self, customer: Customer, row: Row, status: str) -> None:
         rows = [each for each in self._list_of(customer, row) if each["status"] in OPEN]
-        left = max(Decimal(each["origQty"]) - Decimal(each["executedQty"]) for each in rows)
-        amounts = customer.spot[self.pairs[row["symbol"]][0]]
-        amounts[0], amounts[1] = amounts[0] + left, amounts[1] - left
+        if row["side"] == "BUY":
+            self._unlock(customer, row)
+        else:
+            left = max(Decimal(each["origQty"]) - Decimal(each["executedQty"]) for each in rows)
+            amounts = customer.spot[self.pairs[row["symbol"]][0]]
+            amounts[0], amounts[1] = amounts[0] + left, amounts[1] - left
         for each in rows:
             each["status"], each["updateTime"] = status, ms(self.now())
 
@@ -540,6 +591,24 @@ class Exchange(StandIn):
                 self._end_waiting(customer, row, "CANCELED")
                 return {"orderListId": row["orderListId"], "listOrderStatus": "ALL_DONE"}
         raise Refusal(400, -2011, "Unknown order list sent.")
+
+
+def _price_of(row: Row) -> Decimal:
+    """The limit, or the price at which a stop-loss begins."""
+    return Decimal(row["price"]) or Decimal(row["stopPrice"])
+
+
+def _is_reached(row: Row, price: Decimal) -> bool:
+    """A long has its stop-loss below the price and its take-profit above it. For a short, it is
+    the other way round."""
+    above = (row["type"] == "STOP_LOSS") == (row["side"] == "BUY")
+    return price >= _price_of(row) if above else price <= _price_of(row)
+
+
+def _together(customer: Customer, row: Row) -> tuple[int, int]:
+    """The same for two orders that belong together."""
+    in_list = row["orderListId"] != -1
+    return customer.uid, row["orderListId"] if in_list else -row["orderId"]
 
 
 def _is_meant(row: Row, params: dict[str, str]) -> bool:
