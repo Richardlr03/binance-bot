@@ -15,6 +15,7 @@ from app.api.deps import (
     Now,
     require_sign_in,
 )
+from app.engine import state
 from app.portfolio import connection
 from app.portfolio.connection import ConnectionProblem
 from app.portfolio.models import KeyStatus, KeyType, RunStatus, Trigger
@@ -84,8 +85,17 @@ class StreamProgress(BaseModel):
     error: str | None
 
 
+class Listening(BaseModel):
+    """Whether Binance tells the app at once when something in your account changes."""
+
+    since: datetime
+    # Why it does not. Then the app compares your balances every few seconds instead.
+    problem: str | None
+
+
 class Sync(BaseModel):
     program_is_running: bool
+    listening: Listening | None
     run: Run | None
     next_at: datetime | None
     streams: list[StreamProgress]
@@ -168,6 +178,7 @@ def disconnect(
 ) -> None:
     confirm(body.code.get_secret_value())
     with database.begin() as db:
+        state.stop(db, now, signed_in.username, "You disconnected Binance.")
         connection.disconnect(db, settings.binance_account, now, actor=signed_in.username)
 
 
@@ -175,9 +186,12 @@ def disconnect(
 def current_sync(settings: CurrentSettings, database: CurrentDatabase, now: Now) -> Sync:
     with database.begin() as db:
         report = sync_report(db, settings.binance_account, now, settings.sync_every)
-        run = report.run
+        run, listener = report.run, report.listener
         return Sync(
             program_is_running=report.program_is_running,
+            listening=Listening(since=listener.started_at, problem=listener.problem)
+            if listener
+            else None,
             run=Run.model_validate(run, from_attributes=True) if run else None,
             next_at=report.next_at,
             streams=[

@@ -493,11 +493,8 @@ def test_only_a_connected_demo_history_starts_again(owner: Owner, me: Customer) 
 def test_demo_trading_through_the_web_api(
     signed_in: TestClient, owner: Owner, stand_in: StandIn, clock: Clock, me: Customer, btc: Pair
 ) -> None:
-    assert signed_in.get("/api/status").json() == {
-        "environment": "paper",
-        "binance_account": "demo",
-        "binance": "not connected",
-    }
+    status = signed_in.get("/api/status").json()
+    assert (status["binance_account"], status["binance"]) == ("demo", "not connected")
     refused = signed_in.post("/api/portfolio/start-again")
     assert (refused.status_code, refused.json()) == (409, {"detail": "Binance is not connected."})
 

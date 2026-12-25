@@ -1,7 +1,7 @@
 # 3. Dashboard design
 
 **Decided:** December 2026, Phase 1. Portfolio, Analytics and Transaction History follow it since
-Phase 3.
+Phase 3, and the pages of the bot since Phase 4.
 
 - **Colour always means something.** Green is a gain, red is a loss and amber needs attention.
   Everything else is graphite, with one paper-coloured accent. Gains and losses also carry a sign, and
@@ -42,6 +42,21 @@ Phase 3.
 - **The address of a page keeps its period and filters**, so a reload or a bookmark shows the same.
 - **Unknown is not zero.** A dash stands for what is not known or does not apply, and a screen reader
   says which of the two it is.
+
+## The bot
+
+- **Every result comes with its reason**, in words, wherever it is shown: on the Trading bot page, in
+  the lists, and next to the button that does not work yet.
+- **One page explains one run:** what the strategy saw and answered, every check with your limit and
+  the actual value, and what Binance did with the order. A signal that was turned down has the same
+  page as an order that filled.
+- **A switch works at once, a button asks or saves.** What needs a code from your authenticator app
+  asks for it right there. Stop and Emergency stop never ask.
+- **A thin bar shows how much of a limit is used.** It turns amber when nothing is left.
+- **Amber is for what needs you**, such as an order that Binance rejected or a run that failed. A
+  signal that your limits turned down is normal, so it has no colour.
+- **A strategy's results are those of its own buys**, and the pages say so, because the result of your
+  whole account is worked out differently.
 
 **Example figures** exist only in `frontend/design-preview` and the tests. The normal build leaves
 them out, and `scripts/check_build.py` confirms it.

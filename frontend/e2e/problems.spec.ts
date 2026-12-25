@@ -7,7 +7,12 @@ async function answer(page: Page, answers: Record<string, unknown>) {
   }
 }
 
-const STATUS = { environment: "paper", binance_account: "real", binance: "not connected" };
+const STATUS = {
+  environment: "paper",
+  binance_account: "real",
+  binance: "not connected",
+  changed: "",
+};
 
 test("says so when the server is away, and works once it is back", async ({ page }) => {
   await page.route("/api/**", (route) => route.abort());
@@ -34,10 +39,15 @@ test("signing in never leads to another site", async ({ page }) => {
       ? route.fulfill({ json: { username: "someone", expires_at: "2027-01-01T00:00:00Z" } })
       : route.fulfill({ status: 401, json: { detail: "Sign in to continue." } });
   });
-  await answer(page, { "/api/status": STATUS });
-  await page.route("/api/dashboard", (route) =>
-    route.fulfill({ status: 409, json: { detail: "Binance is not connected." } }),
-  );
+  await answer(page, {
+    "/api/status": STATUS,
+    "/api/strategies": { intervals: [], files: [], strategies: [] },
+  });
+  for (const address of ["/api/dashboard", "/api/bot/orders"]) {
+    await page.route(address, (route) =>
+      route.fulfill({ status: 409, json: { detail: "Binance is not connected." } }),
+    );
+  }
 
   for (const [next, landing] of [
     ["/orders", "Order history"],

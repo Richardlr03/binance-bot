@@ -1,7 +1,6 @@
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { connectionQuery, syncQuery } from "../../api/binance";
 import { Page, Pane } from "../../shell/Frame";
-import { useRefreshOn } from "../../shell/useRefreshOn";
 import { Attention } from "../../ui/Notice";
 import { Browsers } from "./Browsers";
 import { ConnectionPane } from "./ConnectionPane";
@@ -12,8 +11,6 @@ export function SettingsPage() {
   const connection = useSuspenseQuery(connectionQuery);
   const sync = useSuspenseQuery(syncQuery);
   const outdated = connection.error ?? sync.error;
-  // A new connection starts a sync, and a sync can report a problem.
-  useRefreshOn(`${connection.data.status} ${sync.data.run?.status}`);
   return (
     <Page title="Settings">
       {outdated ? (

@@ -92,7 +92,7 @@ function Contents({
                 <Link
                   to={place.to}
                   onClick={onNavigate}
-                  activeOptions={{ exact: true }}
+                  activeOptions={{ exact: place.to === "/" }}
                   className="block rounded px-2.5 py-1.5 pointer-coarse:py-2.5 text-muted hover:text-ink aria-[current]:bg-raised aria-[current]:text-ink"
                 >
                   {place.name}

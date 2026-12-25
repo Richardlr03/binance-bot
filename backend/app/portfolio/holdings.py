@@ -29,6 +29,7 @@ from app.portfolio.records import (
     spot_balances,
     text,
 )
+from app.risk.rules import rules_to_keep
 
 PAIRS_LAST = timedelta(days=1)
 PAGE = 100
@@ -207,7 +208,7 @@ def pairs_are_fresh(db: Session, now: datetime) -> bool:
     return updated_at is not None and now - updated_at < PAIRS_LAST
 
 
-def read_pairs(binance: Binance) -> list[dict[str, str]]:
+def read_pairs(binance: Binance) -> list[dict[str, Any]]:
     """Every trading pair, also those that no longer trade, because you may have traded them."""
     answer = binance.get(endpoints.EXCHANGE_INFO, showPermissionSets="false")
     try:
@@ -217,6 +218,7 @@ def read_pairs(binance: Binance) -> list[dict[str, str]]:
                 "base_asset": text(row, "baseAsset"),
                 "quote_asset": text(row, "quoteAsset"),
                 "status": text(row, "status"),
+                "rules": rules_to_keep(row),
             }
             for row in _list(answer.get("symbols") if isinstance(answer, dict) else None)
         ]
@@ -224,7 +226,7 @@ def read_pairs(binance: Binance) -> list[dict[str, str]]:
         raise UnexpectedAnswer(f"The trading pairs cannot be read: {problem.reason}.") from None
 
 
-def save_pairs(db: Session, pairs: list[dict[str, str]], now: datetime) -> None:
+def save_pairs(db: Session, pairs: list[dict[str, Any]], now: datetime) -> None:
     """A pair that Binance removed stays here, because old trades still refer to it."""
     if not pairs:
         raise UnexpectedAnswer("Binance's list of trading pairs is empty.")
@@ -234,7 +236,7 @@ def save_pairs(db: Session, pairs: list[dict[str, str]], now: datetime) -> None:
             index_elements=["symbol"],
             set_={
                 name: statement.excluded[name]
-                for name in ("base_asset", "quote_asset", "status", "updated_at")
+                for name in ("base_asset", "quote_asset", "status", "rules", "updated_at")
             },
         ),
         [{**pair, "updated_at": now} for pair in pairs],

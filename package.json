@@ -7,7 +7,7 @@
   "scripts": {
     "db:up": "docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml up -d --wait db",
     "db:down": "docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml stop db",
-    "dev": "uv run bot new-env && pnpm db:up && uv run bot init-db && concurrently --kill-others --names api,sync,web --prefix-colors blue,magenta,gray \"uv run bot api\" \"uv run bot sync\" \"node scripts/wait-for-api.mjs && pnpm --dir frontend dev\"",
+    "dev": "uv run bot new-env && pnpm db:up && uv run bot init-db && concurrently --kill-others --names api,sync,engine,web --prefix-colors blue,magenta,green,gray \"uv run bot api\" \"uv run bot sync\" \"uv run bot engine\" \"node scripts/wait-for-api.mjs && pnpm --dir frontend dev\"",
     "check": "uv run python scripts/check.py"
   },
   "devDependencies": {

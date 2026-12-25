@@ -5,7 +5,6 @@ import { type Portfolio, portfolioQuery } from "../../api/portfolio";
 import { useIsDemo } from "../../api/status";
 import { formatMoment } from "../../lib/dates";
 import { Page, Pane } from "../../shell/Frame";
-import { useRefreshOn } from "../../shell/useRefreshOn";
 import { Attention } from "../../ui/Notice";
 import { Beginning } from "./Beginning";
 import { ByHand } from "./ByHand";
@@ -18,7 +17,6 @@ export function PortfolioPage() {
   const { data, error } = useSuspenseQuery(portfolioQuery);
   const { data: connection } = useSuspenseQuery(connectionQuery);
   const { data: sync } = useSuspenseQuery(syncQuery);
-  useRefreshOn(`${sync.run?.status}`);
   if (data === null) {
     return (
       <Page title="Portfolio">

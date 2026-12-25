@@ -11,15 +11,21 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.api import (
     activity_routes,
     binance_routes,
+    bot_routes,
+    history_routes,
     performance_routes,
     portfolio_routes,
+    risk_routes,
     session_routes,
     status_routes,
+    strategy_routes,
 )
 from app.api.deps import refuse_other_sites
 from app.core.db import make_database, make_engine
+from app.core.forms import WrongValues
 from app.core.settings import Settings, load_settings
 from app.core.stamp import require_environment
+from app.engine.state import NotNow
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -53,6 +59,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         portfolio_routes,
         performance_routes,
         activity_routes,
+        bot_routes,
+        history_routes,
+        strategy_routes,
+        risk_routes,
     ):
         app.include_router(routes.public)
         app.include_router(routes.private)
@@ -71,5 +81,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # The default answer repeats what was typed, which could be a password.
         fields = sorted({str(item["loc"][-1]) for item in error.errors()})
         return JSONResponse({"detail": f"Check these fields: {', '.join(fields)}."}, 422)
+
+    @app.exception_handler(WrongValues)
+    async def explain_wrong_values(_: Request, error: WrongValues) -> JSONResponse:
+        """The page shows each problem next to its field."""
+        return JSONResponse(
+            {
+                "detail": "Nothing was saved yet. Some fields need another value.",
+                "problems": error.problems,
+            },
+            422,
+        )
+
+    @app.exception_handler(NotNow)
+    async def explain_not_now(_: Request, error: NotNow) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, 409)
 
     return app

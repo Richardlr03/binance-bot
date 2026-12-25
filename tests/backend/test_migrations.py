@@ -7,7 +7,8 @@ from alembic.migration import MigrationContext
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError
 
-import app.portfolio.models  # noqa: F401 - adds its tables to the metadata below
+import app.engine.models
+import app.portfolio.models  # noqa: F401 - both add their tables to the metadata below
 from app.core.db import make_engine
 from app.core.migrate import migration_config
 from app.core.models import Base

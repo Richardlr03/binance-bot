@@ -1,5 +1,6 @@
 """The connection to Binance: what it may ask, how it signs, and how it reacts to trouble."""
 
+import ast
 import re
 from base64 import b64decode
 from collections.abc import Callable
@@ -23,7 +24,7 @@ from app.binance.errors import (
     UnexpectedAnswer,
     Unreachable,
 )
-from app.binance.limits import BINANCE_ALLOWS, THIS_APP_USES, Pacer
+from app.binance.limits import BINANCE_ALLOWS, THE_ENGINE, THE_SYNC, Pacer
 from app.binance.signing import ApiKey, ed25519_key, hmac_key, new_ed25519_pair
 from app.core.settings import AccountKind
 
@@ -33,11 +34,16 @@ BACKEND = Path(__file__).parents[2] / "backend"
 # only read.
 ALLOWED = {
     "/api/v3/account",
+    "/api/v3/account/commission",
     "/api/v3/allOrders",
+    "/api/v3/avgPrice",
     "/api/v3/exchangeInfo",
     "/api/v3/klines",
     "/api/v3/myTrades",
     "/api/v3/openOrders",
+    # Only with GET, which asks about an order.
+    "/api/v3/order",
+    "/api/v3/ticker/bookTicker",
     "/api/v3/ticker/price",
     "/api/v3/time",
     "/sapi/v1/account/apiRestrictions",
@@ -123,32 +129,65 @@ def test_nothing_outside_the_list_can_be_sent(line: Line) -> None:
     assert line.requests == []
 
 
-def test_the_program_has_no_code_for_anything_but_reading() -> None:
+def texts_in(program: str) -> list[str]:
+    """Everything between quotation marks."""
+    found = (node.value for node in ast.walk(ast.parse(program)) if isinstance(node, ast.Constant))
+    return [value for value in found if isinstance(value, str)]
+
+
+def test_only_one_file_can_place_an_order_and_nothing_can_withdraw() -> None:
     """Checks the text of the whole program, so that this also holds for what is added later."""
-    forbidden = re.compile(
-        r"withdraw/apply|/order\b(?!Match)|orderList|/sor/|asset/dust\b|fapi|dapi|papi|/margin"
-        r"|convert/acceptQuote|/subscribe|/redeem\b|/loan|sub-?account"
+    never = re.compile(
+        r"withdraw/apply|/sor/|asset/dust\b|fapi|dapi|papi|/margin|convert/acceptQuote|/subscribe"
+        r"|/redeem\b|/loan|sub-?account|cancelReplace|amend"
+        # The same things have other names when they are sent through a WebSocket.
+        r"|\border(List)?\.\w|\bsor\.|session\.logon"
     )
+    orders = re.compile(r"/api/v3/order\w*(?:/\w+)*")
     # Every place that sends something goes through one of these.
     sends = re.compile(r"\.(post|put|patch|delete|request|send|stream)\(")
-    files = [file for file in BACKEND.rglob("*.py") if "migrations" not in file.parts]
+    files = {
+        file.relative_to(BACKEND).as_posix(): file.read_text(encoding="utf-8")
+        for file in BACKEND.rglob("*.py")
+        if "migrations" not in file.parts
+    }
     assert len(files) > 40
-    for file in files:
-        text = file.read_text(encoding="utf-8")
-        assert forbidden.findall(text) == [], file
-        if "httpx2" in text:
-            assert sends.findall(text) == [], file
-    # The only programs that hold the connection.
+    for name, program in files.items():
+        assert [text for text in texts_in(program) if never.search(text)] == [], name
     assert {
-        file.relative_to(BACKEND).as_posix()
-        for file in files
-        if "import httpx2" in file.read_text(encoding="utf-8")
+        name: found for name, program in files.items() if (found := orders.findall(program))
     } == {
+        "app/binance/endpoints.py": ["/api/v3/order"],
+        "app/execution/demo_orders.py": [
+            "/api/v3/order",
+            "/api/v3/order/test",
+            "/api/v3/orderList/oco",
+            "/api/v3/orderList",
+        ],
+    }
+    with_http = {name: program for name, program in files.items() if "httpx2" in program}
+    assert {
+        name: found for name, program in with_http.items() if (found := sends.findall(program))
+    } == {"app/execution/demo_orders.py": ["request"]}
+    # The only programs that hold the connection.
+    assert {name for name, program in files.items() if "import httpx2" in program} == {
+        "app/binance/answers.py",
         "app/binance/client.py",
+        "app/engine/program.py",
+        "app/execution/demo_orders.py",
         "app/portfolio/checks.py",
+        "app/portfolio/listener.py",
         "app/portfolio/refresh.py",
         "app/portfolio/worker.py",
     }
+    # The only program that opens a WebSocket, and the only thing that it asks for there.
+    assert {name for name, program in files.items() if "websockets" in program} == {
+        "app/binance/stream.py"
+    }
+    stream = files["app/binance/stream.py"]
+    asked_for = [text for text in texts_in(stream) if re.fullmatch(r"\w+(\.\w+)+", text)]
+    assert asked_for == ["userDataStream.subscribe.signature"]
+    assert len(sends.findall(stream)) == 1
 
 
 # --- Signing ---
@@ -395,9 +434,14 @@ def test_a_long_ban_is_reported_and_nothing_more_is_sent(
 # --- Pacing ---
 
 
-def test_requests_are_spread_out_below_the_limits(line: Line) -> None:
+def test_both_programs_together_stay_below_the_limits() -> None:
     for name, allowed in BINANCE_ALLOWS.items():
-        assert THIS_APP_USES[name] <= allowed * 0.75
+        assert THE_SYNC.steady[name] <= allowed * 0.75
+    for_the_engine = THE_ENGINE.steady["trading"] + THE_ENGINE.at_once
+    assert THE_SYNC.steady["trading"] + for_the_engine <= BINANCE_ALLOWS["trading"]
+
+
+def test_requests_are_spread_out_below_the_limits(line: Line) -> None:
     line.answers = [httpx2.Response(200, json=[]) for _ in range(40)]
     binance = line.binance(KEY)
     begin = line.moment
@@ -430,3 +474,46 @@ def test_it_steps_back_when_binance_says_that_little_is_left(line: Line) -> None
     assert waits[1] < 1
     # Another program at this address used most of this minute.
     assert waits[2] == pytest.approx(60, abs=1)
+
+
+def test_the_engine_may_ask_several_things_at_once_but_not_more_than_its_share(line: Line) -> None:
+    pacer = Pacer(lambda: line.moment, line.wait, THE_ENGINE)
+    begin = line.moment
+    for _ in range(11):
+        pacer.wait_for_turn("trading", 100)
+    assert line.moment == begin
+    used = 1_100
+    while line.moment - begin < 60:
+        pacer.wait_for_turn("trading", 100)
+        used += 100
+    assert used <= 3_100
+    # After a quiet minute there is room again.
+    line.moment += 60
+    line.waited.clear()
+    pacer.wait_for_turn("trading", 1_000)
+    assert line.waited == [0]
+
+
+def test_an_order_never_waits_for_its_turn(line: Line) -> None:
+    pacer = Pacer(lambda: line.moment, line.wait, THE_ENGINE)
+    for _ in range(50):
+        pacer.now_or_never("trading", 100)
+    assert line.waited == []
+    # What it used still counts for the others.
+    pacer.wait_for_turn("trading", 1)
+    assert line.waited[-1] > 60
+    pacer.pause(30)
+    with pytest.raises(SlowDown):
+        pacer.now_or_never("trading", 1)
+
+
+def test_the_sync_steps_back_before_the_engine_does(line: Line) -> None:
+    sync = Pacer(lambda: line.moment, line.wait, THE_SYNC)
+    engine = Pacer(lambda: line.moment, line.wait, THE_ENGINE)
+    for pacer in (sync, engine):
+        pacer.heard("trading", 5_000)
+        pacer.wait_for_turn("trading", 1)
+    assert line.waited == [60, 0]
+    engine.heard("trading", 5_900)
+    engine.wait_for_turn("trading", 1)
+    assert line.waited[-1] == pytest.approx(60, abs=0.1)

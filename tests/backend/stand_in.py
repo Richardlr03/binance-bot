@@ -30,11 +30,13 @@ from nacl.signing import VerifyKey
 from app.binance.client import new_http
 from app.core.settings import AccountKind
 from app.portfolio.worker import Worker
+from app.strategies.interface import INTERVALS, length
 
 DAY = timedelta(days=1)
 MILLISECOND = timedelta(milliseconds=1)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-UNITS = {"1m": timedelta(minutes=1), "1d": DAY}
+UNITS: dict[str, timedelta] = {name: length(name) for name in INTERVALS}
+OPEN = {"NEW", "PARTIALLY_FILLED"}
 type Row = dict[str, Any]
 
 
@@ -249,6 +251,8 @@ class Customer:
             "type": "LIMIT",
             "price": price,
             "stopPrice": "0.00000000",
+            "clientOrderId": f"web_{self._last_number}",
+            "orderListId": -1,
             "origQty": quantity,
             "executedQty": quantity if status == "FILLED" else "0.00000000",
             "status": status,
@@ -511,6 +515,9 @@ READ_ONLY = {
 class StandIn:
     """Use `http` instead of a real connection."""
 
+    # What may change something, such as "POST /api/v3/order". Nothing here: see exchange.py.
+    changes: frozenset[str] = frozenset()
+
     def __init__(self, now: Callable[[], datetime]) -> None:
         self._now = now
         self.pairs: dict[str, tuple[str, str, str]] = {}
@@ -521,6 +528,10 @@ class StandIn:
         self.asked: list[tuple[str, dict[str, str]]] = []
         # Called for every request. It may return another answer, or raise an error.
         self.interfere: Callable[[str, dict[str, str]], httpx2.Response | None] = lambda *_: None
+        # The same after everything was carried out, so that only the answer gets lost.
+        self.interfere_after: Callable[[str, dict[str, str]], httpx2.Response | None] = lambda *_: (
+            None
+        )
         self._lock = threading.Lock()
         self.http = new_http(httpx2.MockTransport(self._answer))
         self.add_pair("BNB", "USDT")
@@ -568,18 +579,23 @@ class StandIn:
         parts = urlsplit(str(request.url))
         params = dict(parse_qsl(parts.query, keep_blank_values=True))
         host = parts.hostname or ""
+        asked = parts.path if request.method == "GET" else f"{request.method} {parts.path}"
         with self._lock:
             self.hosts.add(host)
-            self.asked.append((parts.path, params))
+            self.asked.append((asked, params))
         try:
-            if request.method != "GET" or host not in HOSTS:
+            may_change = asked in self.changes and HOSTS.get(host) == "demo"
+            if host not in HOSTS or not (request.method == "GET" or may_change):
                 raise self._violation(f"{request.method} {host}{parts.path}")
             if HOSTS[host] == "demo" and not parts.path.startswith("/api/"):
                 raise self._violation(f"Demo Trading has no {parts.path}")
-            unusual = self.interfere(parts.path, params)
+            unusual = self.interfere(asked, params)
             if unusual is not None:
                 return unusual
-            body = self._find(HOSTS[host], request, parts.path, parts.query, params)
+            body = self._find(HOSTS[host], request, asked, parts.query, params)
+            unusual = self.interfere_after(asked, params)
+            if unusual is not None:
+                return unusual
         except Refusal as refusal:
             return refusal.answer
         # Not `json=`, which would refuse the broken characters that Binance really sends.
@@ -734,8 +750,13 @@ class StandIn:
             ],
         }
 
-    def _open_orders(self, customer: Customer, _: dict[str, str]) -> list[Row]:
-        return [row for rows in customer.orders.values() for row in rows if row["status"] == "NEW"]
+    def _open_orders(self, customer: Customer, params: dict[str, str]) -> list[Row]:
+        return [
+            row
+            for symbol, rows in customer.orders.items()
+            for row in rows
+            if row["status"] in OPEN and params.get("symbol", symbol) == symbol
+        ]
 
     def _trades(self, customer: Customer, params: dict[str, str]) -> list[Row]:
         return self._by_number(customer.trades, params, "id", "fromId")
@@ -959,7 +980,10 @@ def _anything(
 
 
 class QuickWorker(Worker):
-    """The real sync program, without the pauses between requests."""
+    """The real sync program, without the pauses between requests and without messages."""
 
     def _wait(self, seconds: float) -> None:
         super()._wait(0)
+
+    def _notice_what_happens(self, done: threading.Event) -> None:
+        """The stand-in sends no messages. test_listener.py is about those."""

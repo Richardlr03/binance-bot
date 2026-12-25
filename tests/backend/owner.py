@@ -49,9 +49,11 @@ class Owner:
     def kind(self) -> AccountKind:
         return self.settings.binance_account
 
-    def open_account(self, uid: int) -> Customer:
-        """With a new read-only key of the classic kind."""
-        api_key, secret = secrets.token_hex(32), secrets.token_hex(32)
+    def open_account(
+        self, uid: int, api_key: str | None = None, secret: str | None = None
+    ) -> Customer:
+        """With a read-only key of the classic kind, which is new unless you bring one."""
+        api_key, secret = api_key or secrets.token_hex(32), secret or secrets.token_hex(32)
         self.secrets[api_key] = secret
         return self.stand_in.add_customer(self.kind, uid, api_key, secret=secret)
 

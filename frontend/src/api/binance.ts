@@ -40,8 +40,10 @@ export interface StreamProgress {
 
 export interface Sync {
   program_is_running: boolean;
+  /** Whether Binance tells the app at once when something happens. Null while nobody listens. */
+  listening: { since: string; problem: string | null } | null;
   run: {
-    trigger: "first" | "manual" | "scheduled";
+    trigger: "first" | "manual" | "scheduled" | "event";
     status: RunStatus;
     requested_at: string;
     started_at: string | null;

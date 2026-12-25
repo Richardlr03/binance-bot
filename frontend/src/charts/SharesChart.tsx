@@ -32,7 +32,14 @@ export default function SharesChart({ days, rows, highest, ...plot }: Props) {
       const each = <Part,>(make: (index: number) => Part) => rows.map((_, index) => make(index));
       return {
         useUTC: true,
-        grid: each((index) => ({ left: 0, right: RIGHT, top: index * ROW + 8, height: ROW - 8 })),
+        grid: each((index) => ({
+          left: 0,
+          right: RIGHT,
+          top: index * ROW + 8,
+          height: ROW - 8,
+          // Only the last row has dates. Making room for them must not move it out of line.
+          outerBoundsMode: "none",
+        })),
         xAxis: each((index) => ({
           type: "time",
           gridIndex: index,
@@ -43,6 +50,7 @@ export default function SharesChart({ days, rows, highest, ...plot }: Props) {
             ...lettering(),
             show: index === rows.length - 1,
             hideOverlap: true,
+            alignMinLabel: dates.at(0)?.time === times.at(0) ? "left" : null,
             customValues: dates.map(({ time }) => time),
             formatter: (time: number) => dates.find((date) => date.time === time)?.text ?? "",
           },

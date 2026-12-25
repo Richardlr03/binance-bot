@@ -20,6 +20,7 @@ from app.api.deps import (
 )
 from app.core import audit
 from app.core.models import AuditEntry
+from app.engine import afresh
 from app.portfolio import ledger, performance, report
 from app.portfolio.compare import compare
 from app.portfolio.connection import ConnectionProblem, current_account, start_again
@@ -228,9 +229,13 @@ def start_history_again(
     signed_in: CurrentSession, settings: CurrentSettings, database: CurrentDatabase, now: Now
 ) -> None:
     """For after a reset of your virtual funds. The next sync begins with what you have then."""
+    actor = signed_in.username
     try:
         with database.begin() as db:
-            start_again(db, settings.binance_account, now, actor=signed_in.username)
+            account = require_account(db, settings)
+            if account.kind == "demo":
+                afresh.start_again(db, now, actor, account.id)
+            start_again(db, settings.binance_account, now, actor=actor)
     except ConnectionProblem as problem:
         raise HTTPException(409, str(problem)) from None
 
@@ -321,7 +326,7 @@ def recent_problems(database: CurrentDatabase) -> list[Problem]:
                     "occurred_at": row.occurred_at,
                     "severity": row.severity,
                     "event": row.event,
-                    "reason": row.details.get("reason"),
+                    "reason": row.details.get("reason") or row.details.get("problem"),
                 }
             )
             for row in rows

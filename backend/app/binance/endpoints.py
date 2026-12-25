@@ -32,6 +32,15 @@ OPEN_ORDERS = Endpoint("/api/v3/openOrders", "trading", 80)
 TRADES = Endpoint("/api/v3/myTrades", "trading", 20)
 ORDERS = Endpoint("/api/v3/allOrders", "trading", 20)
 
+# Only the trading engine asks these. Asking about an order is reading as well: placing one goes
+# through execution/demo_orders.py.
+BEST_PRICES = Endpoint("/api/v3/ticker/bookTicker", "trading", 4, signed=False)
+AVERAGE_PRICE = Endpoint("/api/v3/avgPrice", "trading", 2, signed=False)
+OPEN_ORDERS_OF_PAIR = Endpoint("/api/v3/openOrders", "trading", 6)
+ONE_ORDER = Endpoint("/api/v3/order", "trading", 4)
+TRADES_OF_ORDER = Endpoint("/api/v3/myTrades", "trading", 5)
+FEES = Endpoint("/api/v3/account/commission", "trading", 20)
+
 KEY_PERMISSIONS = Endpoint("/sapi/v1/account/apiRestrictions", "wallet", 1)
 WALLETS = Endpoint("/sapi/v1/asset/wallet/balance", "wallet", 60)
 SNAPSHOTS = Endpoint("/sapi/v1/accountSnapshot", "wallet", 2400)

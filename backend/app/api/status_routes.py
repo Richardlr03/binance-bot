@@ -1,4 +1,4 @@
-"""Which kind of app this is and what it is connected to."""
+"""Which kind of app this is, what it is connected to, and whether there is anything new."""
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from app.api.binance_routes import ConnectionStatus
 from app.api.deps import CurrentDatabase, CurrentSettings, require_sign_in
 from app.core.settings import AccountKind, Environment
+from app.engine.report import last_change
 from app.portfolio.connection import current_credential
 
 public = APIRouter(prefix="/api")
@@ -16,6 +17,9 @@ class AppStatus(BaseModel):
     environment: Environment
     binance_account: AccountKind
     binance: ConnectionStatus
+    # Another one whenever the pages could have something new to show. They ask for it often, so
+    # that they do not have to ask for everything often.
+    changed: str
 
 
 @public.get("/health")
@@ -32,5 +36,6 @@ def status(settings: CurrentSettings, database: CurrentDatabase) -> AppStatus:
                 "environment": settings.environment,
                 "binance_account": settings.binance_account,
                 "binance": credential.status if credential else "not connected",
+                "changed": last_change(db),
             }
         )

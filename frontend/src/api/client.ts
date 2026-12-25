@@ -4,13 +4,15 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** What is wrong with single fields of a form, by their names. */
+    readonly problems: Readonly<Record<string, string>> = {},
   ) {
     super(message);
     this.name = "ApiError";
   }
 }
 
-type Method = "GET" | "POST" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "DELETE";
 
 export async function request<T>(method: Method, path: string, body?: unknown): Promise<T> {
   const headers = new Headers();
@@ -28,7 +30,7 @@ export async function request<T>(method: Method, path: string, body?: unknown): 
   } catch {
     throw new ApiError(0, UNREACHABLE);
   }
-  if (!response.ok) throw new ApiError(response.status, await explain(response));
+  if (!response.ok) throw await explain(response);
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }
 
@@ -54,14 +56,17 @@ export function withParameters(
 
 const UNREACHABLE = "Cannot reach the app's server. Check that it is running, then try again.";
 
-async function explain(response: Response): Promise<string> {
+async function explain(response: Response): Promise<ApiError> {
+  const { status } = response;
   const answer: unknown = await response.json().catch(() => null);
-  if (hasDetail(answer)) return answer.detail;
+  if (hasDetail(answer)) return new ApiError(status, answer.detail, answer.problems);
   // Without an explanation it did not come from the app, but from whatever sits in front of it.
-  return response.status >= 500 ? UNREACHABLE : `The server refused this (${response.status}).`;
+  return new ApiError(status, status >= 500 ? UNREACHABLE : `The server refused this (${status}).`);
 }
 
-function hasDetail(answer: unknown): answer is { detail: string } {
+function hasDetail(
+  answer: unknown,
+): answer is { detail: string; problems?: Record<string, string> } {
   return (
     typeof answer === "object" &&
     answer !== null &&

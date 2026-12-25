@@ -45,7 +45,8 @@ function Start({ onUseSecret }: { onUseSecret: () => void }) {
         <p className="text-muted">
           This app uses Demo Trading: Binance's own practice environment, with virtual money. You
           reach it with your normal Binance account, but it has API keys of its own. A key from
-          there cannot do anything in your real account.
+          there cannot do anything in your real account, so here it may trade: the bot places its
+          orders with it.
         </p>
       ) : (
         <p className="text-muted">
@@ -111,8 +112,8 @@ function DemoKey() {
         top of the page offers to go “Back to Live”.
       </p>
       <p>
-        Press Create API and choose Self-generated. Paste the public key and give it a name. Enable
-        Reading is the only permission that is needed for now.
+        Press Create API and choose Self-generated. Paste the public key and give it a name.{" "}
+        <DemoPermissions />
       </p>
       <p>
         If Self-generated is not offered there, choose System-generated and use a key with a secret
@@ -120,6 +121,10 @@ function DemoKey() {
       </p>
     </div>
   );
+}
+
+function DemoPermissions() {
+  return "Leave Enable Reading on, and also allow Spot trading, because the bot needs it for its orders. It uses no other permission.";
 }
 
 function ApiManagement({ at }: { at: string }) {
@@ -175,7 +180,7 @@ function WithSecret({ onBack }: { onBack: () => void }) {
       {isDemo ? (
         <p className="text-muted">
           In Demo Trading, open <ApiManagement at={DEMO_KEYS} />, press Create API and choose
-          System-generated. Enable Reading is the only permission that is needed for now.
+          System-generated. <DemoPermissions />
         </p>
       ) : (
         <p className="text-muted">

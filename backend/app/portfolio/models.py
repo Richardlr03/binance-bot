@@ -2,18 +2,19 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal, TypeAliasType, get_args
+from typing import Any, Literal
 
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.models import Base
+from app.core.models import Base, one_of
 from app.core.settings import AccountKind
 
 type KeyType = Literal["ed25519", "hmac"]
 type KeyStatus = Literal["preparing", "checking", "connected", "failing", "refused"]
 type Wallet = Literal["spot", "funding", "earn"]
-type Trigger = Literal["first", "manual", "scheduled"]
+# "event": Binance sent a message that something changed.
+type Trigger = Literal["first", "manual", "scheduled", "event"]
 type RunStatus = Literal["waiting", "running", "finished", "failed", "stopped"]
 type CoverageStatus = Literal["complete", "unavailable", "waiting", "not understood"]
 type Origin = Literal["binance", "statement", "manual"]
@@ -43,11 +44,6 @@ type PriceSource = Literal["usdt", "trade", "price"]
 # Why coins left. The gain on a withdrawal is kept apart, because it is not a trading profit.
 type DisposalKind = Literal["sale", "fee", "reward", "withdrawal", "withdrawal fee"]
 type FigureGapKind = Literal["missing coins", "no value", "no price"]
-
-
-def one_of(column: str, allowed: TypeAliasType) -> CheckConstraint:
-    values = ", ".join(f"'{value}'" for value in get_args(allowed.__value__))
-    return CheckConstraint(f"{column} IN ({values})", name=column)
 
 
 class ExchangeAccount(Base):
@@ -83,6 +79,8 @@ class ExchangeAccount(Base):
     # Only for Demo Trading, which hands out coins without a record. Its history begins at this
     # moment, with what you had then. Empty until the first sync, and after you start again.
     history_from: Mapped[datetime | None]
+    # When Binance last sent a message that something in the account changed.
+    event_at: Mapped[datetime | None]
 
 
 class BinanceCredential(Base):
@@ -150,6 +148,8 @@ class TradingPair(Base):
     base_asset: Mapped[str]
     quote_asset: Mapped[str]
     status: Mapped[str]
+    # What an order for this pair has to respect. risk/rules.py reads it.
+    rules: Mapped[dict[str, Any] | None]
     updated_at: Mapped[datetime]
 
 
@@ -346,16 +346,6 @@ class BalanceDifference(Base):
     checked_at: Mapped[datetime]
     # On Binance's clock: the first balances that showed this same difference.
     since: Mapped[datetime]
-
-
-class Program(Base):
-    """Says that a background program is alive, so a page never waits for one that is not."""
-
-    __tablename__ = "programs"
-
-    name: Mapped[str] = mapped_column(primary_key=True)
-    started_at: Mapped[datetime]
-    seen_at: Mapped[datetime]
 
 
 class Price(Base):

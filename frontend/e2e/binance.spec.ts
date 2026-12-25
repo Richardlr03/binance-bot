@@ -4,6 +4,7 @@ import {
   buyInDemoTrading,
   code,
   createKeyOnBinance,
+  enterKey,
   resetDemoTrading,
   setTo,
   sidewaysOverflow,
@@ -12,13 +13,6 @@ import {
 import { expectToFit, readSum } from "./figures";
 
 const connection = (page: Page) => page.getByRole("region", { name: "Binance connection" });
-
-async function enterKey(page: Page, request: APIRequestContext, apiKey: string) {
-  const pane = connection(page);
-  await pane.getByLabel("API key").fill(apiKey);
-  await pane.getByLabel("Code from your authenticator app").fill(await code(request));
-  await pane.getByRole("button", { name: "Connect", exact: true }).click();
-}
 
 /** Reads what is new, and waits until that is done. */
 async function readNow(page: Page) {

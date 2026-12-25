@@ -46,6 +46,7 @@ export function HistoryPane({ connection, sync }: { connection: Connection; sync
         )}
         <Failure error={start.error} />
         <LastRun sync={sync} isConnected={isConnected} />
+        {isConnected && sync.program_is_running ? <Messages listening={sync.listening} /> : null}
       </div>
       {sync.streams.length > 0 ? <Streams streams={sync.streams} /> : null}
     </Pane>
@@ -87,6 +88,24 @@ function LastRun({ sync, isConnected }: { sync: Sync; isConnected: boolean }) {
         </>
       );
   }
+}
+
+/** Whether something new shows up at once, or only with the next reading. */
+function Messages({ listening }: Pick<Sync, "listening">) {
+  if (listening && !listening.problem) {
+    return (
+      <p className="text-muted">
+        Binance has reported every change at once since {formatMoment(listening.since)}.
+      </p>
+    );
+  }
+  return (
+    <p className="text-muted">
+      Binance does not report changes at once at the moment.{" "}
+      {listening?.problem ? `${listening.problem} ` : ""}
+      Until it does, the app compares your balances every ten seconds.
+    </p>
+  );
 }
 
 function Running({ sync, isFirst }: { sync: Sync; isFirst: boolean }) {

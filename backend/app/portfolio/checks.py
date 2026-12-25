@@ -15,7 +15,7 @@ from app.binance import endpoints
 from app.binance.client import Binance
 from app.binance.errors import KeyRefused, UnexpectedAnswer
 from app.binance.limits import Pacer
-from app.binance.signing import ed25519_key, hmac_key
+from app.binance.signing import ApiKey, ed25519_key, hmac_key
 from app.core import audit
 from app.core.db import Database
 from app.core.sealing import unseal
@@ -33,6 +33,15 @@ class Connected:
 
     binance: Binance
     account_id: int
+
+
+def open_key(private_key: SecretStr, credential: BinanceCredential) -> ApiKey:
+    """Raises a `CryptoError` when it was locked with another key than the one on this computer."""
+    make = ed25519_key if credential.key_type == "ed25519" else hmac_key
+    return make(
+        unseal(private_key, credential.sealed_api_key or b""),
+        unseal(private_key, credential.sealed_secret or b""),
+    )
 
 
 class KeyChecker:
@@ -63,15 +72,15 @@ class KeyChecker:
             if credential is None or credential.sealed_api_key is None:
                 return None
             number, is_new = credential.id, credential.status == "checking"
-            sealed = credential.key_type, credential.sealed_api_key, credential.sealed_secret
 
         try:
-            binance = self._open(*sealed)
+            key = open_key(self._private_key, credential)
         except CryptoError:
             self._refuse(
                 number, "The stored key cannot be opened on this computer any more. Enter it again."
             )
             return None
+        binance = Binance(self._kind, self._http, self._pacer, self._now, key)
         permissions = None
         try:
             if self._kind == "real":
@@ -88,11 +97,6 @@ class KeyChecker:
         if not isinstance(user_id, int) or isinstance(user_id, bool):
             raise UnexpectedAnswer("Binance did not say which account this key belongs to.")
         return self._accept(number, str(user_id), permissions, binance)
-
-    def _open(self, key_type: str, api_key: bytes, secret: bytes | None) -> Binance:
-        make = ed25519_key if key_type == "ed25519" else hmac_key
-        key = make(unseal(self._private_key, api_key), unseal(self._private_key, secret or b""))
-        return Binance(self._kind, self._http, self._pacer, self._now, key)
 
     def _accept(
         self, number: int, user_id: str, permissions: dict[str, Any] | None, binance: Binance

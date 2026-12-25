@@ -1,20 +1,19 @@
-"""The sync program, which is the only part of the app that contacts Binance.
+"""The sync program, which reads your history and the current prices from Binance.
 
 It runs next to the web API and takes its work from the database: a key to check, a sync that you
 asked for, or the next one on the schedule. After that it works out the figures again. A second
-thread keeps the current prices fresh.
+thread keeps the current prices fresh, and a third one notices when something happens in your
+account.
 """
 
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 import httpx2
-from sqlalchemy import Engine, func, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Engine, select, update
 from sqlalchemy.exc import OperationalError
 
 from app.binance.client import new_http
@@ -22,11 +21,13 @@ from app.binance.errors import BinanceProblem
 from app.binance.limits import Pacer
 from app.core.clock import utc_now
 from app.core.db import make_database
+from app.core.programs import keep_showing, only_one, show_that_it_runs
 from app.core.settings import WorkerSettings
 from app.portfolio import figures
 from app.portfolio.checks import KeyChecker
 from app.portfolio.connection import current_account, current_credential, request_sync
-from app.portfolio.models import BinanceCredential, Program, SyncJob, SyncRun
+from app.portfolio.listener import Listener
+from app.portfolio.models import BinanceCredential, SyncJob, SyncRun
 from app.portfolio.refresh import Refresher
 from app.portfolio.report import last_run, next_sync
 from app.portfolio.sync import MISTAKE, Run, RunStopped, carry_out
@@ -34,9 +35,7 @@ from app.portfolio.sync import MISTAKE, Run, RunStopped, carry_out
 logger = logging.getLogger(__name__)
 
 NAME = "sync"
-# PostgreSQL hands out this lock once, so there are never two sync programs at work.
 LOCK = 7_146_302_118
-SEEN_EVERY = 10
 LOOK_EVERY = 1
 PRICES_EVERY = 10
 # After a new key could not be checked.
@@ -47,10 +46,6 @@ RETRY_AFTER_MISTAKE = timedelta(minutes=10)
 MISTAKE_IN_FIGURES = (
     "This app made a mistake while working out your figures. The details are in its log."
 )
-
-
-class AlreadyRunning(Exception):
-    """Another sync program is at work. The message says so."""
 
 
 class Worker:
@@ -77,12 +72,15 @@ class Worker:
             self._kind, self._database, settings.sealing_private_key, http, pacer, now
         )
         self._refresher = Refresher(self._kind, self._database, http, pacer, now)
+        self._listener = Listener(
+            self._kind, self._database, settings.sealing_private_key, http, pacer, now
+        )
 
     def run(self) -> None:
         """Works until `stop` is called. A database that is away for a moment does not end it."""
         while not self._stopping.is_set():
             try:
-                with self._only_one():
+                with only_one(self._engine, LOCK, NAME):
                     self._work()
             except OperationalError:
                 logger.warning("The database cannot be reached. Trying again in a moment.")
@@ -97,23 +95,18 @@ class Worker:
         if self._interrupted.wait(seconds):
             raise RunStopped
 
-    @contextmanager
-    def _only_one(self) -> Iterator[None]:
-        with self._engine.connect() as connection:
-            if not connection.scalar(select(func.pg_try_advisory_lock(LOCK))):
-                raise AlreadyRunning("The sync program is already running.")
-            connection.commit()
-            # The lock belongs to the connection, so it must not go back to the pool.
-            connection.detach()
-            yield
-
     def _work(self) -> None:
         started_at = self._now()
-        self._show_that_it_runs(started_at)
+        show_that_it_runs(self._database, NAME, started_at, started_at)
         done = threading.Event()
         helpers = [
-            threading.Thread(target=self._keep_showing, args=(started_at, done), daemon=True),
+            threading.Thread(
+                target=keep_showing,
+                args=(self._database, NAME, started_at, self._now, done),
+                daemon=True,
+            ),
             threading.Thread(target=self._keep_prices_fresh, args=(done,), daemon=True),
+            threading.Thread(target=self._notice_what_happens, args=(done,), daemon=True),
         ]
         for helper in helpers:
             helper.start()
@@ -126,7 +119,8 @@ class Worker:
             done.set()
             self._interrupted.set()
             for helper in helpers:
-                helper.join()
+                # A connection that is just being opened can take longer, but does no harm.
+                helper.join(5)
 
     def do_what_is_due(self) -> None:
         if not self._stopping.is_set():
@@ -282,6 +276,9 @@ class Worker:
         except BinanceProblem as problem:
             logger.warning("The current prices could not be read. %s", problem)
 
+    def _notice_what_happens(self, done: threading.Event) -> None:
+        self._listener.run(done)
+
     def _keep_prices_fresh(self, done: threading.Event) -> None:
         while not done.wait(PRICES_EVERY):
             try:
@@ -290,20 +287,3 @@ class Worker:
                 logger.warning("The database cannot be reached.")
             except Exception:
                 logger.exception("Reading the current prices failed")
-
-    def _show_that_it_runs(self, started_at: datetime) -> None:
-        now = self._now()
-        with self._database.begin() as db:
-            statement = insert(Program).values(name=NAME, started_at=started_at, seen_at=now)
-            db.execute(
-                statement.on_conflict_do_update(
-                    index_elements=["name"], set_={"started_at": started_at, "seen_at": now}
-                )
-            )
-
-    def _keep_showing(self, started_at: datetime, done: threading.Event) -> None:
-        while not done.wait(SEEN_EVERY):
-            try:
-                self._show_that_it_runs(started_at)
-            except OperationalError:
-                logger.warning("The database cannot be reached.")

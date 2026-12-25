@@ -11,7 +11,10 @@ import pytest
 from sqlalchemy import Engine, func, select
 from sqlalchemy.exc import OperationalError
 
+from app.core import programs
 from app.core.db import Database
+from app.core.models import Program
+from app.core.programs import AlreadyRunning, keep_showing
 from app.core.settings import WorkerSettings
 from app.portfolio import worker as worker_module
 from app.portfolio.checks import KeyChecker
@@ -20,12 +23,11 @@ from app.portfolio.models import (
     CurrentPrice,
     ExchangeAccount,
     PortfolioSnapshot,
-    Program,
     SyncRun,
 )
 from app.portfolio.report import sync_report
 from app.portfolio.sync import MISTAKE
-from app.portfolio.worker import LOCK, AlreadyRunning, Worker
+from app.portfolio.worker import LOCK, NAME, Worker
 from conftest import Only
 from owner import Clock, Owner
 from stand_in import QuickWorker, StandIn
@@ -69,11 +71,15 @@ def test_it_shows_that_it_runs(
 
 
 def test_it_keeps_showing_that_it_runs(
-    database: Database, clock: Clock, worker: QuickWorker, monkeypatch: pytest.MonkeyPatch
+    database: Database, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(worker_module, "SEEN_EVERY", 0.02)
+    monkeypatch.setattr(programs, "SEEN_EVERY", 0.02)
     done = threading.Event()
-    heart = threading.Thread(target=worker._keep_showing, args=(clock.now, done), daemon=True)
+    heart = threading.Thread(
+        target=keep_showing,
+        args=(database, NAME, clock.now, lambda: clock.now, done),
+        daemon=True,
+    )
     heart.start()
     wait_for(lambda: is_shown_as_running(database, clock))
     clock.advance(minutes=5)

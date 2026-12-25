@@ -42,6 +42,24 @@ export async function createKeyOnBinance(
   return (await outside(request, "key", data)).json();
 }
 
+/** Pastes the API key into the settings page and connects. */
+export async function enterKey(page: Page, request: APIRequestContext, apiKey: string) {
+  const pane = page.getByRole("region", { name: "Binance connection" });
+  await pane.getByLabel("API key").fill(apiKey);
+  await pane.getByLabel("Code from your authenticator app").fill(await code(request));
+  await pane.getByRole("button", { name: "Connect", exact: true }).click();
+}
+
+/** Until the next time that this many minutes are over, such as 12:05 or 12:10. */
+export async function waitForNext(request: APIRequestContext, minutes: number) {
+  await outside(request, "wait", { minutes });
+}
+
+/** `times` is 1.1 for a price that is 10% higher. */
+export async function movePrice(request: APIRequestContext, symbol: string, times: string) {
+  await outside(request, "price", { symbol, times });
+}
+
 export async function buyInDemoTrading(request: APIRequestContext) {
   await outside(request, "demo-trade");
 }

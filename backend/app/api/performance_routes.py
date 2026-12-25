@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.amounts import Exact, Rounded
 from app.api.deps import CurrentDatabase, CurrentSettings, require_account, require_sign_in
+from app.engine.results import by_strategy
 from app.portfolio import performance, results
 from app.portfolio.coins import USDT
 from app.portfolio.models import (
@@ -296,6 +297,33 @@ class CoinDay(BaseModel):
     cost: Rounded
 
 
+class StrategyDay(BaseModel):
+    day: date
+    result: Rounded
+    realised: Rounded
+    unrealised: Rounded
+    fees: Rounded
+    opened: int
+    closed: int
+    value_held: Rounded
+
+
+class StrategyRow(BaseModel):
+    strategy_id: int
+    name: str
+    deleted: bool
+    result: Rounded
+    realised: Rounded
+    # The change of what its open buys would bring.
+    unrealised: Rounded
+    fees: Rounded
+    opened: int
+    # The oldest first. Added up, they are the figures above.
+    days: list[StrategyDay]
+    # Of the buys that were closed.
+    trades: TradeStatistics
+
+
 FromDay = Annotated[date | None, Query(alias="from")]
 ToDay = Annotated[date | None, Query(alias="to")]
 
@@ -395,6 +423,34 @@ def periods(
         return [
             PeriodRow(first=part.first, last=part.last, **_change(change))
             for part, change in performance.split(before, days, unit)
+        ]
+
+
+@private.get("/analytics/strategies")
+def strategies(
+    settings: CurrentSettings,
+    database: CurrentDatabase,
+    first: FromDay = None,
+    last: ToDay = None,
+) -> list[StrategyRow]:
+    with database() as db:
+        account = require_account(db, settings)
+        everything = performance.all_days(db, account.id, _latest(db, account))
+        period, _, _ = _choose(everything, first, last)
+        return [
+            StrategyRow(
+                strategy_id=row.strategy_id,
+                name=row.name,
+                deleted=row.deleted,
+                result=row.realised + row.unrealised,
+                realised=row.realised,
+                unrealised=row.unrealised,
+                fees=row.fees,
+                opened=row.opened,
+                days=[StrategyDay.model_validate(day, from_attributes=True) for day in row.days],
+                trades=_statistics(row.statistics),
+            )
+            for row in by_strategy(db, account.id, period)
         ]
 
 

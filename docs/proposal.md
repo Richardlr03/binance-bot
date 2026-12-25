@@ -74,6 +74,8 @@ Tell me if any of these is wrong. Otherwise I will build on them.
 | 5 | Portfolio value covers Spot, Funding and Simple Earn. In Demo Trading it is only Spot, because the others do not exist there | Results from Margin, Futures or other products are not included. Transfers to them are shown as leaving the portfolio |
 | 6 | The bot may trade any Spot pair, with all limits measured in USDT | Restricting it to USDT pairs would make Phase 4 simpler |
 
+**Changed in Phase 4:** the bot only trades pairs priced in USDT, such as ETH/USDT. Every coin that trades in Demo Trading has one. A pair such as ETH/BTC would spend a coin that has limits of its own, and every limit, budget and result would need a conversion.
+
 ## 4. Architecture
 
 ```
@@ -172,7 +174,7 @@ class MyStrategy(Strategy):  # strategies/my_strategy.py
         # ctx.price            best bid, best ask, last price, and their age
         # ctx.open_buys        its own buys still open: id, price, amount left, time
         # ctx.holding          coins it may sell: bought by it / already held
-        # ctx.cash_available   what it may still spend, in the pair's quote coin
+        # ctx.cash_available   what it may still spend, in USDT
         # ctx.params           your settings
         # ctx.memory           values it saved on its last run
         return Signal.hold(reason="shown in the log")
@@ -418,13 +420,13 @@ Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored 
 
 | Table | Main columns | Rule |
 |---|---|---|
-| `exchange_accounts` | exchange, kind, exchange_user_id, account_type, maker_fee, taker_fee, history_from, connected_at, disconnected_at, updated_at | `kind` is demo or real. Only one account of each kind can be connected at a time. `history_from` is where a history in Demo Trading begins |
+| `exchange_accounts` | exchange, kind, exchange_user_id, account_type, maker_fee, taker_fee, history_from, connected_at, disconnected_at, updated_at, event_at | `kind` is demo or real. Only one account of each kind can be connected at a time. `history_from` is where a history in Demo Trading begins. `event_at` is when Binance last reported something about it |
 | `binance_credentials` | account_kind, account_id, key_type, api_key_last4, sealed_key, permissions, status, status_reason, checked_at | One for each kind. Encrypted. Deleted on disconnect |
 | `balances` | account_id, wallet, asset, free, locked, as_of | |
-| `trading_pairs` | symbol, base_asset, quote_asset, status, filters, updated_at | Shared by all accounts |
+| `trading_pairs` | symbol, base_asset, quote_asset, status, rules, updated_at | Shared by all accounts. `rules` is what an order has to respect |
 | `prices` | account_kind, asset, at, usdt, pairs | What a coin was worth at a full minute or at the end of a day. Never changes. `pairs` says where the price comes from. Demo Trading has prices of its own |
 | `current_prices` | account_kind, asset, usdt, at | Replaced every few seconds |
-| `candles` | symbol, interval, open_time, open, high, low, close, volume | Phase 4, for the strategies. Unique per symbol, interval and open_time |
+| `candles` | account_kind, symbol, interval, open_time, open, high, low, close, volume | For the strategies. Complete ones only. Demo Trading has candles of its own |
 
 **History: what Binance returned, and what is worked out from it**
 
@@ -452,26 +454,27 @@ Amounts and prices are `NUMERIC(38,18)`, never floating point. Times are stored 
 
 | Table | Main columns | Rule |
 |---|---|---|
-| `strategies` | name, strategy_type, status, run_every, current_version, archived_at | Deleting archives it, so past trades keep their strategy |
-| `strategy_versions` | strategy_id, version, parameters, risk_overrides, budget_usdt, code_hash, created_at | Never changed. An edit adds a version |
-| `strategy_pairs` | strategy_id, symbol, enabled | |
+| `strategy_files` | name, description, fields, code_hash, error, found_at | What is in the `strategies` folder. `fields` becomes the settings form |
+| `strategies` | name, file, status, version, created_at, active_since, problem, archived_at | Deleting archives it, so past trades keep their strategy. `problem` is why it cannot run |
+| `strategy_versions` | strategy_id, number, parameters, run_every, risk_limits, budget_usdt, code_hash, created_at, created_by | Never changed. An edit adds a version |
+| `strategy_pairs` | strategy_id, symbol, enabled, changed_at, reason | `reason` is there when the engine switched it off |
 | `strategy_memory` | account_id, strategy_id, symbol, state, updated_at | |
-| `strategy_daily` | account_id, strategy_id, symbol, day, realised_pnl, unrealised_pnl, fees, value_held, closed_buys | One row per account, strategy, symbol and day. Can be rebuilt from fills and prices |
-| `risk_settings` | version, every limit in section 6, protected_amounts, created_at | An edit adds a version |
-| `daily_risk` | account_id, day, opening_equity, transfers, current_pnl, limit_hit_at | |
-| `bot_state` | status, reason, started_at, heartbeat_at, last_run_at, changed_by | One row |
-| `bot_commands` | command, payload, requested_by, requested_at, handled_at, result | |
+| `strategy_daily` | account_id, strategy_id, symbol, day, opened_buys, closed_buys, realised_pnl, unrealised_pnl, fees_usdt, value_held | One row per account, strategy, symbol and day. Can be rebuilt from fills and prices |
+| `risk_settings` | version, every limit in section 6, protected_amounts, created_at, created_by | An edit adds a version |
+| `daily_risk` | account_id, day, opened_at, opening_equity, equity, transfers, pnl, lowest_pnl, limit_hit_at, amounts, last_fill_id, updated_at | The daily loss limit goes by the lowest point of the day |
+| `bot_state` | status, reason, changed_at, changed_by, started_at, trouble, trouble_since, last_run_at, checked_at, account | One row. Start and stop are saved here, so there is no separate table for commands |
+| `programs` | name, started_at, seen_at, problem | Whether the sync program, its listener and the engine are running |
 
 **Decisions, orders and audit**
 
 | Table | Main columns | Rule |
 |---|---|---|
-| `evaluations` | account_id, strategy_id, strategy_version, symbol, scheduled_at, signal, reason, indicators, market_snapshot, error | Unique per strategy, symbol and scheduled_at |
-| `risk_decisions` | evaluation_id, approved, quantity, limiting_rule, checks, risk_settings_version | `checks` holds every rule with its limit, actual value and result |
-| `orders` | account_id, client_order_id, risk_decision_id, binance_order_id, symbol, side, purpose, closes, type, requested_quantity, executed_quantity, average_price, limit_price, stop_price, realised_pnl, status, status_reason, balance_before, balance_after, created_at, sent_at, finished_at | client_order_id is unique and saved before sending. `closes` lists the buys a sale should close, so its fills can still be matched after a restart |
-| `order_events` | order_id, from_status, to_status, source, payload, occurred_at | |
-| `fills` | account_id, order_id, symbol, binance_trade_id, price, quantity, fee, fee_asset, fee_usdt, occurred_at | Unique per account, symbol and binance_trade_id |
-| `buys` | account_id, strategy_id, symbol, order_id, quantity, remaining, average_cost, stop_loss, take_profit, opened_at, closed_at, realised_pnl, fees | One row for each buy a strategy makes. `remaining` is what is left of it |
+| `evaluations` | account_id, strategy_id, version_id, symbol, scheduled_at, started_at, finished_at, signal, reason, request, indicators, market, error | Unique per strategy, symbol and scheduled_at. `market` is what the strategy saw |
+| `risk_decisions` | evaluation_id, approved, explanation, quantity, limit_price, limiting_rule, checks, risk_version, created_at | One per evaluation. `checks` holds every rule with its limit, actual value and result |
+| `orders` | account_id, strategy_id, decision_id, buy_id, client_order_id, binance_order_id, list_client_id, binance_list_id, symbol, side, purpose, closes, requested_quantity, limit_price, stop_price, then_stop_loss, then_take_profit, executed_quantity, executed_usdt, realised_pnl, status, status_reason, ended_by, balance_before, balance_after, created_at, sent_at, finished_at | client_order_id is unique and saved before sending. `closes` lists the buys a sale should close, so its fills can still be matched after a restart. A stop-loss and its take-profit share a list ID |
+| `order_events` | order_id, from_status, to_status, note, payload, occurred_at | Can be added to, never edited or deleted |
+| `fills` | account_id, order_id, symbol, side, binance_trade_id, price, quantity, value_usdt, fee, fee_asset, fee_usdt, occurred_at | Unique per account, symbol and binance_trade_id |
+| `buys` | account_id, strategy_id, symbol, order_id, quantity, remaining, cost_usdt, cost_left, fees_usdt, stop_loss, take_profit, protection, protection_note, refusals, realised_pnl, opened_at, closed_at | One row for each buy a strategy makes. `remaining` is what is left of it, and `cost_left` what that cost |
 | `buy_closes` | buy_id, fill_id, kind, quantity, cost_usdt, proceeds_usdt, fee_usdt, realised_pnl, closed_at | Links each sale to the buys it closed, including coins you sold by hand. Unique per buy and fill |
 | `audit_log` | occurred_at, actor, category, severity, event, related_ids, details | Can be added to, never edited or deleted |
 
@@ -551,6 +554,8 @@ The parts for your real account are built and tested against a stand-in for Bina
 - The bot runs unattended in Demo Trading for several days with no unexplained difference.
 
 **From you:** a key from Demo Trading that may trade, your risk settings, your first strategy (as a file, or as rules for me to turn into one), and a few days with this computer left on for the unattended run.
+
+**Still open:** the full order cycle in Demo Trading and the days of running unattended, because both need what comes from you. Everything else is built, and tested against a stand-in for Binance. [Decision 7](decisions/0007-trading-engine.md) explains how it works.
 
 ### Phase 5: Live trading
 

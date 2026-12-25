@@ -1,6 +1,7 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { type Connection, disconnect } from "../../api/binance";
+import { botQuery } from "../../api/bot";
 import { useIsDemo } from "../../api/status";
 import { formatMoment } from "../../lib/dates";
 import { formatPercent } from "../../lib/money";
@@ -112,6 +113,7 @@ function Row({ name, children }: { name: string; children: ReactNode }) {
 
 function Disconnect() {
   const [isAsking, setIsAsking] = useState(false);
+  const { data: bot } = useQuery(botQuery);
   const queryClient = useQueryClient();
   const attempt = useMutation({
     mutationFn: disconnect,
@@ -133,9 +135,16 @@ function Disconnect() {
   return (
     <form onSubmit={submit} className="grid max-w-sm gap-4 border-t border-rule pt-4">
       <p>
-        This deletes the key from this app and stops reading. Your history stays. To switch the key
-        off completely, delete it on Binance too.
+        This deletes the key from this app, and stops the bot and the reading. Your history stays.
+        To switch the key off completely, delete it on Binance too.
       </p>
+      {bot && bot.buys.count > 0 ? (
+        <Attention>
+          The bot still holds {bot.buys.count === 1 ? "1 buy" : `${bot.buys.count} buys`}. Any
+          stop-losses and take-profits stay on Binance, but nobody looks after them until you
+          connect a key again.
+        </Attention>
+      ) : null}
       <CodeField autoFocus />
       <Failure error={attempt.error} />
       <div className="flex gap-2">

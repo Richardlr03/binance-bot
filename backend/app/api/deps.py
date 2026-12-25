@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Annotated, cast
 
 from fastapi import Depends, HTTPException, Request
+from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
 from app.core import accounts, sessions
@@ -103,6 +104,17 @@ def get_code_check(
 
 
 ConfirmCode = Annotated[Callable[[str], None], Depends(get_code_check)]
+
+
+def require_code(code: SecretStr | None, confirm: Callable[[str], None]) -> None:
+    """For changes that only sometimes ask for it. The page then shows a field for the code."""
+    if code is None or not code.get_secret_value().strip():
+        raise HTTPException(
+            428,
+            "This lets the bot risk more than before, so it needs the code from your "
+            "authenticator app.",
+        )
+    confirm(code.get_secret_value())
 
 
 def too_many_attempts(locked_until: datetime, now: datetime) -> HTTPException:

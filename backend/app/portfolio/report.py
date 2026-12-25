@@ -7,12 +7,13 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.models import Program
+from app.core.programs import is_running
 from app.core.settings import AccountKind
 from app.portfolio.connection import current_account
 from app.portfolio.models import (
     Balance,
     ExchangeAccount,
-    Program,
     RawRecord,
     SyncCoverage,
     SyncJob,
@@ -21,8 +22,6 @@ from app.portfolio.models import (
 )
 from app.portfolio.streams import BY_NAME, Stream, streams_of
 
-# The sync program says that it is alive every ten seconds.
-SILENT_AFTER = timedelta(seconds=35)
 RETRY_SYNC = timedelta(minutes=10)
 MOST_NAMES = 5
 
@@ -161,19 +160,23 @@ class SyncReport:
     run: SyncRun | None
     next_at: datetime | None
     progress: list[Progress]
+    # Whether Binance tells the app about every change. Empty while nobody listens.
+    listener: Program | None
 
 
 def sync_report(db: Session, kind: AccountKind, now: datetime, every: timedelta) -> SyncReport:
-    seen_at = db.scalar(select(Program.seen_at).where(Program.name == "sync"))
-    is_running = seen_at is not None and now - seen_at < SILENT_AFTER
+    runs = is_running(db, "sync", now)
     account = current_account(db, kind)
     if account is None:
-        return SyncReport(is_running, None, None, [])
+        return SyncReport(runs, None, None, [], None)
+    listener = None
+    if account.disconnected_at is None and is_running(db, "listener", now):
+        listener = db.get_one(Program, "listener")
     run = last_run(db, account.id)
     next_at = None
     if run is not None and run.finished_at is not None and account.disconnected_at is None:
         next_at = next_sync(run, every)
-    return SyncReport(is_running, run, next_at, _progress(db, account, run))
+    return SyncReport(runs, run, next_at, _progress(db, account, run), listener)
 
 
 def last_run(db: Session, account_id: int) -> SyncRun | None:

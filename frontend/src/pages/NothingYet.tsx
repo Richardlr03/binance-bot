@@ -55,7 +55,13 @@ function Working({ data }: { data: Dashboard }) {
   );
 }
 
-export function To({ page, children }: { page: "/portfolio" | "/settings"; children: string }) {
+export function To({
+  page,
+  children,
+}: {
+  page: "/portfolio" | "/settings" | "/risk" | "/strategies" | "/orders" | "/positions" | "/bot";
+  children: string;
+}) {
   return (
     <Link to={page} className="text-ink underline underline-offset-4">
       {children}

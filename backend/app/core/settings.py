@@ -48,11 +48,16 @@ class Settings(BaseSettings):
 
 
 class WorkerSettings(Settings):
-    """The web API must never load these. A test checks that it does not."""
+    """For the sync program and the engine. The web API must never load these, and a test checks
+    that it does not."""
 
     model_config = SettingsConfigDict(env_file=(LOCAL_ENV_FILE, WORKER_ENV_FILE))
 
     sealing_private_key: SecretStr
+
+    strategies_folder: Path = REPO_ROOT / "strategies"
+    # In seconds, for one run. After that it is ended.
+    strategy_time_limit: float = 10
 
 
 class SettingsProblem(Exception):

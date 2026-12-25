@@ -8,23 +8,36 @@ import {
   redirect,
 } from "@tanstack/react-router";
 import { connectionQuery, problemsQuery, syncQuery } from "./api/binance";
+import { botQuery, positionsQuery, runQuery } from "./api/bot";
 import { dashboardQuery } from "./api/dashboard";
 import { portfolioQuery } from "./api/portfolio";
+import { riskQuery } from "./api/risk";
 import { browsersQuery, sessionQuery, signOut } from "./api/session";
 import { statusQuery } from "./api/status";
+import { strategiesQuery } from "./api/strategies";
 import { choicesQuery } from "./api/transactions";
 import { AnalyticsPage } from "./pages/analytics/AnalyticsPage";
 import { readPeriod } from "./pages/analytics/periods";
+import { BotPage } from "./pages/bot/BotPage";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
-import { NotBuiltPage } from "./pages/NotBuiltPage";
+import { OrdersPage } from "./pages/orders/OrdersPage";
+import { RunPage } from "./pages/orders/RunPage";
+import { type EntrySearch, readEntries } from "./pages/orders/search";
 import { ProblemPage } from "./pages/ProblemPage";
 import { PortfolioPage } from "./pages/portfolio/PortfolioPage";
+import { PositionsPage } from "./pages/positions/PositionsPage";
+import { RiskPage } from "./pages/risk/RiskPage";
 import { SignInPage } from "./pages/SignInPage";
 import { SettingsPage } from "./pages/settings/SettingsPage";
+import { NewStrategyPage } from "./pages/strategies/NewStrategyPage";
+import { StrategiesPage } from "./pages/strategies/StrategiesPage";
+import { StrategyPage } from "./pages/strategies/StrategyPage";
+import { type RunSearch, readRuns } from "./pages/strategies/search";
 import { type ListSearch, readList } from "./pages/transactions/search";
 import { TransactionsPage } from "./pages/transactions/TransactionsPage";
 import { Frame } from "./shell/Frame";
 import { modeOf } from "./shell/mode";
+import { useRefreshOn } from "./shell/useRefreshOn";
 import { useSignOut } from "./shell/useSignOut";
 
 const root = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -72,6 +85,7 @@ function SignedInFrame() {
   const { data: session } = useSuspenseQuery(sessionQuery);
   const { data: status } = useSuspenseQuery(statusQuery);
   const leave = useSignOut(signOut);
+  useRefreshOn(status.changed);
   return (
     <Frame
       username={session?.username ?? ""}
@@ -97,10 +111,8 @@ const page = <Path extends string>(
     loader: ({ context }) =>
       Promise.all(needs.map((query) => context.queryClient.ensureQueryData(query))),
   });
-const later = <Path extends string>(path: Path, title: string) =>
-  page(path, () => <NotBuiltPage title={title} />);
 
-// What these two show is in their address, so that a bookmark or the back button returns to it.
+// What these show is in their address, so that a bookmark or the back button returns to it.
 const analyticsRoute = createRoute({
   getParentRoute: () => signedIn,
   path: "/analytics",
@@ -115,6 +127,40 @@ const transactionsRoute = createRoute({
   loader: ({ context }) => context.queryClient.ensureQueryData(choicesQuery),
   component: TransactionsPage,
 });
+const newStrategyRoute = createRoute({
+  getParentRoute: () => signedIn,
+  path: "/strategies/new",
+  validateSearch: ({ file }): { file?: string | undefined } => ({
+    file: typeof file === "string" ? file : undefined,
+  }),
+  loader: ({ context }) => context.queryClient.ensureQueryData(strategiesQuery),
+  component: NewStrategyPage,
+});
+const strategyRoute = createRoute({
+  getParentRoute: () => signedIn,
+  path: "/strategies/$strategy",
+  validateSearch: (search): RunSearch => readRuns(search),
+  loader: ({ context }) => context.queryClient.ensureQueryData(strategiesQuery),
+  component: StrategyPage,
+});
+const ordersRoute = createRoute({
+  getParentRoute: () => signedIn,
+  path: "/orders",
+  validateSearch: (search): EntrySearch => readEntries(search),
+  loader: ({ context }) => context.queryClient.ensureQueryData(strategiesQuery),
+  component: OrdersPage,
+});
+const runRoute = createRoute({
+  getParentRoute: () => signedIn,
+  path: "/orders/$run",
+  loader: ({ context, params }) =>
+    Promise.all([
+      context.queryClient.ensureQueryData(runQuery(Number(params.run))),
+      context.queryClient.ensureQueryData(strategiesQuery),
+    ]),
+  component: RunPage,
+  errorComponent: ProblemPage,
+});
 
 const routeTree = root.addChildren([
   signInRoute,
@@ -123,11 +169,14 @@ const routeTree = root.addChildren([
     page("/portfolio", PortfolioPage, [portfolioQuery, connectionQuery, syncQuery]),
     analyticsRoute,
     transactionsRoute,
-    later("/bot", "Trading bot"),
-    later("/strategies", "Strategies"),
-    later("/positions", "Open positions"),
-    later("/orders", "Order history"),
-    later("/risk", "Risk management"),
+    page("/bot", BotPage, [botQuery, strategiesQuery]),
+    page("/strategies", StrategiesPage, [strategiesQuery]),
+    newStrategyRoute,
+    strategyRoute,
+    page("/positions", PositionsPage, [positionsQuery]),
+    ordersRoute,
+    runRoute,
+    page("/risk", RiskPage, [riskQuery]),
     page("/settings", SettingsPage, [connectionQuery, syncQuery, problemsQuery, browsersQuery]),
   ]),
 ]);

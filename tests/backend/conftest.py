@@ -3,8 +3,10 @@
 import secrets
 from base64 import b64encode
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
 import psycopg
 import pyotp
@@ -17,6 +19,7 @@ from sqlalchemy import Engine
 
 from app.api.deps import CSRF_COOKIE, CSRF_HEADER
 from app.api.main import create_app
+from app.binance import stream
 from app.core import accounts
 from app.core.clock import utc_now
 from app.core.db import Database, make_database, make_engine
@@ -25,6 +28,8 @@ from app.core.sealing import new_private_key, public_key_of
 from app.core.settings import AccountKind, Settings, WorkerSettings
 from app.portfolio import streams
 from app.portfolio.streams import STREAMS, Source
+from bot import Bot, QuickEngine, Scripted
+from exchange import Exchange
 from owner import Clock, Owner
 from stand_in import QuickWorker, StandIn
 
@@ -143,7 +148,7 @@ def settings(
 
 @pytest.fixture
 def engine(settings: Settings) -> Iterator[Engine]:
-    engine = make_engine(settings)
+    engine = make_engine(settings, check_first=False)
     yield engine
     engine.dispose()
 
@@ -164,6 +169,12 @@ def stand_in(clock: Clock) -> Iterator[StandIn]:
     stand_in = StandIn(lambda: clock.now)
     yield stand_in
     assert stand_in.violations == []
+
+
+@pytest.fixture(autouse=True)
+def nobody_listens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may open a connection to Binance."""
+    monkeypatch.setattr(stream, "ADDRESSES", dict.fromkeys(stream.ADDRESSES, "ws://127.0.0.1:9"))
 
 
 @pytest.fixture
@@ -187,6 +198,91 @@ def owner(
     database: Database, settings: Settings, stand_in: StandIn, clock: Clock, worker: QuickWorker
 ) -> Owner:
     return Owner(database, settings, stand_in, clock, worker)
+
+
+def open_exchange(clock: Clock) -> Exchange:
+    """One BTC costs 50,000 USDT there, and one ETH 4,000."""
+    exchange = Exchange(lambda: clock.now)
+    exchange.open_market("BTC", "50000")
+    exchange.open_market("ETH", "4000")
+    return exchange
+
+
+def open_bot(settings: WorkerSettings, engine: Engine, exchange: Exchange, clock: Clock) -> Bot:
+    worker = QuickWorker(settings, engine, http=exchange.http, now=lambda: clock.now)
+    owner = Owner(make_database(engine), settings, exchange, clock, worker)
+    me = owner.open_account(1, *BOT_KEY)
+    me.permissions["enableSpotAndMarginTrading"] = True
+    me.set_funds(USDT="10000")
+    scripted = Scripted()
+    program = QuickEngine(settings, engine, exchange, scripted, clock)
+    return Bot(owner, exchange, me, clock, scripted, settings, engine, program)
+
+
+# Of the account that every test of the bot uses.
+BOT_KEY = secrets.token_hex(32), secrets.token_hex(32)
+
+
+@pytest.fixture(scope="session")
+def connected(server: DatabaseServer, template: str) -> Iterator[tuple[WorkerSettings, datetime]]:
+    """A database whose account is connected already. Tests of the bot begin with a copy of it."""
+    name, clock = new_name(), Clock()
+    server.run("CREATE DATABASE {} TEMPLATE {}", name, template)
+    settings = WorkerSettings(
+        _env_file=None,
+        **server.settings_for(name, "demo").model_dump(),
+        sealing_private_key=SecretStr(server.sealing_private_key),
+    )
+    engine = make_engine(settings)
+    with pytest.MonkeyPatch.context() as patch:
+        only_trades(patch)
+        bot = open_bot(settings, engine, open_exchange(clock), clock)
+        bot.owner.connect(bot.me)
+    engine.dispose()
+    yield settings, clock.now
+    server.run("DROP DATABASE {} WITH (FORCE)", name)
+
+
+def only_trades(monkeypatch: pytest.MonkeyPatch) -> None:
+    chosen = tuple(stream for stream in STREAMS if stream.name in ("orders", "trades"))
+    monkeypatch.setattr(streams, "STREAMS", chosen)
+
+
+@pytest.fixture
+def bot(
+    server: DatabaseServer,
+    connected: tuple[WorkerSettings, datetime],
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Bot]:
+    """In Demo Trading, with 10,000 USDT."""
+    only_trades(monkeypatch)
+    prepared, clock.now = connected
+    name = new_name()
+    copied = f"{prepared.database_url.get_secret_value().rpartition('/')[0]}/{name}"
+    settings = prepared.model_copy(update={"database_url": SecretStr(copied)})
+    server.run(
+        "CREATE DATABASE {} TEMPLATE {}",
+        name,
+        prepared.database_url.get_secret_value().rpartition("/")[2],
+    )
+    engine = make_engine(settings, check_first=False)
+    bot = open_bot(settings, engine, open_exchange(clock), clock)
+    bot.round()
+    yield bot
+    engine.dispose()
+    server.run("DROP DATABASE {} WITH (FORCE)", name)
+    assert bot.exchange.violations == []
+    assert bot.exchange.hosts == {"demo-api.binance.com"}
+
+
+@pytest.fixture
+def running(bot: Bot) -> Bot:
+    """With one strategy, "A", that runs every hour for BTC."""
+    bot.set_limits()
+    bot.add_strategy()
+    bot.start()
+    return bot
 
 
 @pytest.fixture
@@ -222,9 +318,8 @@ def person(database: Database, settings: Settings, clock: Clock) -> Person:
     return person
 
 
-@pytest.fixture
-def client(settings: Settings, clock: Clock) -> Iterator[TestClient]:
-    """A browser on the dashboard's own page."""
+@contextmanager
+def open_browser(settings: Settings, clock: Clock) -> Iterator[TestClient]:
     app = create_app(settings)
     app.dependency_overrides[utc_now] = lambda: clock.now
     with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as client:
@@ -232,7 +327,60 @@ def client(settings: Settings, clock: Clock) -> Iterator[TestClient]:
 
 
 @pytest.fixture
+def client(settings: Settings, clock: Clock) -> Iterator[TestClient]:
+    """A browser on the dashboard's own page."""
+    with open_browser(settings, clock) as client:
+        yield client
+
+
+@pytest.fixture
 def signed_in(client: TestClient, person: Person, clock: Clock) -> TestClient:
+    sign_in(client, person, clock)
+    return client
+
+
+def sign_in(client: TestClient, person: Person, clock: Clock) -> None:
     assert client.post("/api/session", json=person.form(clock.now)).status_code == 200
     client.headers[CSRF_HEADER] = client.cookies[CSRF_COOKIE]
-    return client
+
+
+@dataclass(frozen=True)
+class Dashboard:
+    """The pages about the bot, with the bot itself working behind them."""
+
+    bot: Bot
+    client: TestClient
+    person: Person
+
+    def code(self) -> str:
+        """The next one, because each works only once."""
+        return self.person.code(self.bot.clock.advance(seconds=30))
+
+    def get(self, path: str, **params: Any) -> Any:
+        response = self.client.get(f"/api{path}", params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def send(self, method: str, path: str, body: Any = None) -> Any:
+        response = self.client.request(method, f"/api{path}", json=body)
+        assert response.status_code < 300, response.text
+        return response.json() if response.content else None
+
+    def refused(self, method: str, path: str, body: Any = None) -> tuple[int, str]:
+        response = self.client.request(method, f"/api{path}", json=body)
+        assert response.status_code >= 400, response.text
+        return response.status_code, response.json()["detail"]
+
+
+@pytest.fixture
+def dashboard(bot: Bot) -> Iterator[Dashboard]:
+    person = Person()
+    values = bot.settings.model_dump(include=set(Settings.model_fields))
+    settings = Settings(_env_file=None, **values)
+    with bot.database.begin() as db:
+        accounts.create_account(
+            db, settings, bot.clock.now, person.username, person.password, person.totp_secret
+        )
+    with open_browser(settings, bot.clock) as client:
+        sign_in(client, person, bot.clock)
+        yield Dashboard(bot, client, person)

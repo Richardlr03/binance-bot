@@ -10,6 +10,7 @@ import { DayField } from "../../ui/DayField";
 import { explainMissing } from "../../ui/Missing";
 import { Attention, Failure } from "../../ui/Notice";
 import { NothingYet } from "../NothingYet";
+import { ByStrategy } from "./ByStrategy";
 import { ByTime } from "./ByTime";
 import { ClosedTrades } from "./ClosedTrades";
 import { Coins, OneCoin } from "./Coins";
@@ -94,15 +95,7 @@ function Filled({ lastDay, version }: { lastDay: string; version: string }) {
             <Pairs pairs={data.pairs} />
             <MadeOf allocation={data.allocation} />
           </div>
-          <Pane aria-labelledby="by-strategy" className="grow">
-            <h2 id="by-strategy" className="pb-2 font-semibold">
-              Profit by strategy
-            </h2>
-            <p className="max-w-prose text-muted">
-              This will compare your strategies as soon as the bot trades. That part of the app is
-              not built yet.
-            </p>
-          </Pane>
+          <ByStrategy span={span} version={version} />
         </div>
       ) : (
         <Pane className="grow" />

@@ -32,6 +32,13 @@ PARTS = {
     "figures": ["figures"],
     "pages": ["performance", "activity"],
     "Demo Trading": ["demo"],
+    "the engine": ["engine", "engine_program"],
+    "unclear answers": ["engine_answers"],
+    "failures": ["engine_failures"],
+    "random stories": ["engine_stories"],
+    "strategy files": ["strategies"],
+    "limits": ["sizing"],
+    "the bot's pages": ["bot_api"],
 }
 SLOW = {part: [f"tests/backend/test_{name}.py" for name in names] for part, names in PARTS.items()}
 TOGETHER: list[Check] = [

@@ -1,11 +1,11 @@
-"""Tables for sign-in, the paper/live stamp and the audit log.
+"""Tables for sign-in, the paper/live stamp, the audit log and the running programs.
 
 Other tables arrive in the phase that first uses them. docs/proposal.md lists them all.
 """
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypeAliasType, get_args
 
 from sqlalchemy import (
     BigInteger,
@@ -43,6 +43,11 @@ class Base(DeclarativeBase):
         # Amounts and prices are never floating point.
         Decimal: Numeric(38, 18),
     }
+
+
+def one_of(column: str, allowed: TypeAliasType) -> CheckConstraint:
+    values = ", ".join(f"'{value}'" for value in get_args(allowed.__value__))
+    return CheckConstraint(f"{column} IN ({values})", name=column)
 
 
 class AppEnvironment(Base):
@@ -108,3 +113,15 @@ class AuditEntry(Base):
     event: Mapped[str]
     related_ids: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
     details: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+
+
+class Program(Base):
+    """Says that a background program is alive, so a page never waits for one that is not."""
+
+    __tablename__ = "programs"
+
+    name: Mapped[str] = mapped_column(primary_key=True)
+    started_at: Mapped[datetime]
+    seen_at: Mapped[datetime]
+    # Why it cannot do its work the usual way.
+    problem: Mapped[str | None]

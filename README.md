@@ -9,10 +9,13 @@ can do nothing else. It never places a real order from here.
 [docs/proposal.md](docs/proposal.md) is the approved plan. [docs/decisions](docs/decisions) explains
 the choices made along the way.
 
-**Built so far (Phases 1 to 3):** the database, the paper/live stamp, sign-in, the connection to Demo
-Trading or your real account, the sync of your history, and what your coins cost, earned and are
-worth. The Dashboard, Portfolio, Analytics, Transaction History and Settings pages are filled. The
-five pages of the bot open but are empty until Phase 4.
+**Built so far (Phases 1 to 4):** the database, the paper/live stamp, sign-in, the connection to Demo
+Trading or your real account, the sync of your history, what your coins cost, earned and are worth,
+and the bot, which trades in Demo Trading with your strategies and within your limits. All ten pages
+are filled.
+
+**Still open in Phase 4:** a full order cycle in Demo Trading itself, and a few days of the bot running
+unattended there. Until then its orders have only been tested against a stand-in for Binance.
 
 **Moved to Phase 5, together with your real account:** checking its history, importing a statement
 file from Binance, and correcting by hand what a deposited coin cost you. The layout of the statement
@@ -41,19 +44,48 @@ You need a normal Binance account. Binance does not offer Demo Trading in every 
 1. Open Settings in the app and choose **Make a key pair**. It shows a public key.
 2. Open [API Management in Demo Trading](https://demo.binance.com/en/my/settings/api-management). You
    are in the right place when the top of the page offers to go **Back to Live**.
-3. Choose **Create API**, then **Self-generated**, and paste the public key. **Enable Reading** is the
-   only permission that is needed for now.
+3. Choose **Create API**, then **Self-generated**, and paste the public key. **Enable Reading** is
+   enough for your portfolio. The bot also needs permission to trade on Spot, and uses no other.
 4. Enter the API key that Binance shows in the app, with a code from your authenticator app.
 
 If Binance does not offer **Self-generated** there, choose **System-generated**. In the app, use **I
 already have a key with a secret key**.
 
-Your history starts at that moment, with the virtual coins you have then. The app reads what is new
-every hour, for as long as `pnpm dev` runs, and prices every ten seconds. The Portfolio page shows
-your coins, and whether your history adds up to them.
+Your history starts at that moment, with the virtual coins you have then. For as long as `pnpm dev`
+runs, a new trade shows up within seconds, and prices are read every ten seconds. The Portfolio page
+shows your coins, and whether your history adds up to them.
 
-**When you reset your virtual funds on Binance**, choose **Start again** on the Portfolio page too. A
-reset leaves no record that the app can read, so it cannot see one by itself.
+**When you reset your virtual funds on Binance**, stop the bot and choose **Start again** on the
+Portfolio page too. A reset leaves no record that the app can read, so it cannot see one by itself.
+
+## Let the bot trade
+
+It trades in Demo Trading only, and only pairs priced in USDT.
+
+1. **Key:** it has to be allowed to trade on Spot. If you do not know whether yours is, go on with the
+   next step: Start tries it with an order that is never placed, and tells you. To replace your key,
+   disconnect it in Settings first. Your history stays.
+2. **Limits:** fill in the Risk management page. Nothing is filled in for you, and the bot does not
+   start without them.
+3. **Strategy:** put a Python file in [strategies](strategies/README.md). To see a whole order cycle
+   first, use `order_check.py`, which is there already: it buys once, sells again and stops.
+4. **Settings of the strategy:** on the Strategies page, choose the file, its pairs, how often it runs
+   and a budget if you like. Then switch it on.
+5. **Start:** on the Trading bot page, with a code from your authenticator app.
+
+It runs for as long as `pnpm dev` does and this computer is awake, whether the page is open or not.
+After a restart it goes on where it was. Runs that it missed are not made up for. To let it run for
+days, start `pnpm dev` in a terminal window of its own, and keep Windows from going to sleep.
+
+- **Stop** ends its runs and new orders. What it holds keeps its stop-loss and take-profit, which wait
+  on Binance, so they also work while this computer is off.
+- **Emergency stop** does the same, and the bot cannot start again before you lift it with a code.
+- **Why did it buy, or not?** Order history lists every order and every signal that was turned down.
+  Behind each is what the strategy saw, every check with your limit and the actual value, and what
+  Binance did with the order.
+
+[docs/decisions/0007-trading-engine.md](docs/decisions/0007-trading-engine.md) explains what happens
+when something goes wrong, such as an answer that gets lost or a crash.
 
 ## Where the figures come from
 
@@ -85,7 +117,7 @@ when you remove that line.
 
 | Command | What it does |
 |---|---|
-| `pnpm dev` | Starts the database, the API, the sync program and the dashboard. Ctrl+C stops the last three |
+| `pnpm dev` | Starts the database, the API, the sync program, the trading engine and the dashboard. Ctrl+C stops the last four |
 | `pnpm db:down` | Stops the database. Its data stays |
 | `pnpm check` | Runs every check: style, types, tests, leaked secrets and the browser tests |
 | `pnpm check --quick` | The same without the browser tests |
@@ -106,7 +138,7 @@ To look at the Dashboard with figures in it, open <http://localhost:5173/design-
 - **One database, one purpose.** Each database is marked *paper* or *live* when it is created, and a
   program made for the other kind refuses to start.
 - **Every page says which money it shows:** Demo Trading, or your real account. The two never mix.
-- **The tests never contact Binance.** They use a stand-in that keeps its own books, in
-  `tests/backend/stand_in.py`.
+- **The tests never contact Binance.** They use a stand-in that keeps its own books and carries out
+  orders, in `tests/backend/stand_in.py` and `exchange.py`.
 - **Commits are checked for secrets.** Git runs that check by itself after
   `git config core.hooksPath .githooks`, which is needed once in every new copy of this repository.

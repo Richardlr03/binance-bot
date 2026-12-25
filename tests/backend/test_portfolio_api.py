@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.models import AuditEntry, UserSession
+from app.core.programs import show_that_it_runs
 from app.portfolio.models import BinanceCredential, Transaction
 from conftest import Only, Person
 from owner import Clock, Owner
@@ -185,6 +186,7 @@ def test_the_progress_of_a_sync(
     only("trades", "orders", "deposits")
     assert signed_in.get("/api/sync").json() == {
         "program_is_running": False,
+        "listening": None,
         "run": None,
         "next_at": None,
         "streams": [],
@@ -211,7 +213,17 @@ def test_the_progress_of_a_sync(
         "error": None,
     }
 
+    # Whether the pages hear of a trade at once, or only when the balances are compared.
+    since = clock.now
+    for problem in ("Binance could not be reached.", None):
+        show_that_it_runs(owner.database, "listener", since, clock.advance(seconds=5), problem)
+        assert signed_in.get("/api/sync").json()["listening"] == {
+            "since": f"{since:%Y-%m-%dT%H:%M:%SZ}",
+            "problem": problem,
+        }
+
     clock.advance(minutes=1)
+    assert signed_in.get("/api/sync").json()["listening"] is None
     for _ in range(2):
         assert signed_in.post("/api/sync").status_code == 202
     waiting = signed_in.get("/api/sync").json()

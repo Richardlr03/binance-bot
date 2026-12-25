@@ -23,7 +23,9 @@ def test_signing_in(client: TestClient, person: Person, clock: Clock) -> None:
     assert response.status_code == 200
     assert response.json() == {"username": "tester", "expires_at": "2026-03-09T09:00:00Z"}
     assert client.get("/api/session").json()["username"] == "tester"
-    assert client.get("/api/status").json() == {
+    status = client.get("/api/status").json()
+    assert status.pop("changed")
+    assert status == {
         "environment": "paper",
         "binance_account": "real",
         "binance": "not connected",

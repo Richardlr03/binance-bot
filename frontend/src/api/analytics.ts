@@ -115,6 +115,33 @@ export interface CoinDay {
   cost: string;
 }
 
+export interface StrategyDay {
+  day: string;
+  result: string;
+  realised: string;
+  unrealised: string;
+  fees: string;
+  opened: number;
+  closed: number;
+  value_held: string;
+}
+
+export interface StrategyResult {
+  strategy_id: number;
+  name: string;
+  deleted: boolean;
+  /** The realised part, and the change of what its open buys would bring. */
+  result: string;
+  realised: string;
+  unrealised: string;
+  fees: string;
+  opened: number;
+  /** Only days on which it had something open or did something, the oldest first. */
+  days: StrategyDay[];
+  /** Of the buys that were closed. */
+  trades: TradeStatistics;
+}
+
 /** The last day goes on with the prices, so all of this is asked for again once a minute. */
 const EVERY_MINUTE = 60_000;
 
@@ -137,6 +164,14 @@ export const periodsQuery = (span: Span, unit: Unit, version: string | null) =>
         withParameters("/api/analytics/periods", { ...span, unit }),
       ),
     }),
+    refetchInterval: EVERY_MINUTE,
+  });
+
+export const strategyResultsQuery = (span: Span, version: string | null) =>
+  queryOptions({
+    queryKey: ["analytics", version, span, "strategies"],
+    queryFn: () =>
+      request<StrategyResult[]>("GET", withParameters("/api/analytics/strategies", { ...span })),
     refetchInterval: EVERY_MINUTE,
   });
 

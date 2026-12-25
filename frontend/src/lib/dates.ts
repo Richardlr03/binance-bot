@@ -25,6 +25,19 @@ export function formatMoment(moment: string): string {
   return MOMENT.format(Date.parse(moment));
 }
 
+const EXACT = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+/** "14 Oct, 14:05:09", for things that follow each other within seconds. */
+export function formatExactly(moment: string): string {
+  return EXACT.format(Date.parse(moment));
+}
+
 /** When a day begins: "00:00 UTC, which is 11:00 on your clock" in Sydney. */
 export function startOfDay(): string {
   const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });

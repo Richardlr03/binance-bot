@@ -20,6 +20,7 @@ from app.core.db import make_database, make_engine
 from app.core.local_env import LocalEnvError
 from app.core.logs import set_up_logging
 from app.core.migrate import set_up_database
+from app.core.programs import AlreadyRunning
 from app.core.settings import (
     LOCAL_ENV_FILE,
     WORKER_ENV_FILE,
@@ -109,7 +110,7 @@ def api(settings: Settings, engine: Engine) -> None:
 def sync(settings: Settings, engine: Engine) -> None:
     """Read your Binance history. It keeps running, next to the web API"""
     # Loaded only here, so that the web API never has the code that contacts Binance.
-    from app.portfolio.worker import AlreadyRunning, Worker
+    from app.portfolio.worker import Worker
 
     require_environment(engine, settings.environment)
     set_up_logging()
@@ -120,6 +121,22 @@ def sync(settings: Settings, engine: Engine) -> None:
     print(f"The sync program is running, for {place}. Stop it with Ctrl+C.", flush=True)
     try:
         worker.run()
+    except AlreadyRunning as error:
+        sys.exit(str(error))
+
+
+def trade(settings: Settings, engine: Engine) -> None:
+    """Run the trading engine. It keeps running, and trades once you start the bot"""
+    from app.engine.program import TradingEngine
+
+    require_environment(engine, settings.environment)
+    set_up_logging()
+    program = TradingEngine(load_worker_settings(), engine)
+    for name in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(name, lambda *_: program.stop())
+    print("The trading engine is running, for Demo Trading only. Stop it with Ctrl+C.", flush=True)
+    try:
+        program.run()
     except AlreadyRunning as error:
         sys.exit(str(error))
 
@@ -186,6 +203,7 @@ COMMANDS: dict[str, Command] = {
     "end-sessions": end_sessions,
     "api": api,
     "sync": sync,
+    "engine": trade,
     "rebuild-history": rebuild_history,
 }
 
